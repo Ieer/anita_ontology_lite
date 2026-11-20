@@ -39,7 +39,12 @@ def init_db(path: str | None = None) -> sqlite3.Connection:
 
 def _migrate(conn: sqlite3.Connection) -> None:
     """轻量迁移：为老库补齐新增列（幂等）。"""
+    user_cols = {row[1] for row in conn.execute("PRAGMA table_info(users)")}
+    if "must_change_password" not in user_cols:
+        conn.execute("ALTER TABLE users ADD COLUMN must_change_password INTEGER NOT NULL DEFAULT 0")
     cols = {row[1] for row in conn.execute("PRAGMA table_info(facts)")}
+    if "recorded_to" not in cols:
+        conn.execute("ALTER TABLE facts ADD COLUMN recorded_to TEXT")
     if "derived" not in cols:
         conn.execute("ALTER TABLE facts ADD COLUMN derived INTEGER NOT NULL DEFAULT 0")
     if "derived_from" not in cols:
@@ -68,15 +73,61 @@ def _migrate(conn: sqlite3.Connection) -> None:
     for column in ("model", "prompt_version", "input_sha256"):
         if column not in suggestion_cols:
             conn.execute(f"ALTER TABLE ontology_suggestion_requests ADD COLUMN {column} TEXT NOT NULL DEFAULT ''")
+    chunk_cols = {row[1] for row in conn.execute("PRAGMA table_info(chunks)")}
+    if "vector_indexed" not in chunk_cols:
+        conn.execute("ALTER TABLE chunks ADD COLUMN vector_indexed INTEGER NOT NULL DEFAULT 1")
+        conn.execute(
+            "UPDATE chunks SET vector_indexed=0 WHERE document_id IN "
+            "(SELECT document_id FROM local_markdown_files WHERE document_id IS NOT NULL)"
+        )
+    conn.execute(
+        "UPDATE facts SET recorded_to=COALESCE("
+        "(SELECT replacement.asserted_at FROM facts replacement WHERE replacement.id=facts.superseded_by), "
+        "datetime('now')) WHERE status!='active' AND recorded_to IS NULL"
+    )
 
 
 def _ensure_vectors(conn: sqlite3.Connection, dim: int) -> None:
-    """按当前嵌入维度创建/重建 vec0 表；维度变化时自动重建（幂等）。"""
+    """Create or rebuild the vector index when its embedding configuration changes."""
     conn.execute("CREATE TABLE IF NOT EXISTS _meta(key TEXT PRIMARY KEY, value TEXT)")
-    row = conn.execute("SELECT value FROM _meta WHERE key='embed_dim'").fetchone()
-    if row is not None and int(row["value"]) != dim:
-        conn.execute("DROP TABLE IF EXISTS chunk_vectors")
-    conn.execute(
-        f"CREATE VIRTUAL TABLE IF NOT EXISTS chunk_vectors USING vec0(embedding float[{dim}])"
+    stored_dim = conn.execute("SELECT value FROM _meta WHERE key='embed_dim'").fetchone()
+    stored_fingerprint = conn.execute(
+        "SELECT value FROM _meta WHERE key='embed_fingerprint'"
+    ).fetchone()
+    fingerprint = embeddings.get_fingerprint()
+    rebuild = (
+        stored_dim is None
+        or int(stored_dim["value"]) != dim
+        or stored_fingerprint is None
+        or stored_fingerprint["value"] != fingerprint
     )
-    conn.execute("INSERT OR REPLACE INTO _meta(key, value) VALUES ('embed_dim', ?)", (str(dim),))
+    if not rebuild:
+        conn.execute(
+            f"CREATE VIRTUAL TABLE IF NOT EXISTS chunk_vectors USING vec0(embedding float[{dim}])"
+        )
+        return
+
+    conn.execute("SAVEPOINT rebuild_chunk_vectors")
+    try:
+        conn.execute("DROP TABLE IF EXISTS chunk_vectors")
+        conn.execute(
+            f"CREATE VIRTUAL TABLE chunk_vectors USING vec0(embedding float[{dim}])"
+        )
+        chunks = conn.execute(
+            "SELECT id, content FROM chunks WHERE vector_indexed=1 ORDER BY id"
+        ).fetchall()
+        for chunk in chunks:
+            conn.execute(
+                "INSERT INTO chunk_vectors(rowid, embedding) VALUES (?, ?)",
+                (chunk["id"], sqlite_vec.serialize_float32(embeddings.embed(chunk["content"]))),
+            )
+        conn.execute("INSERT OR REPLACE INTO _meta(key, value) VALUES ('embed_dim', ?)", (str(dim),))
+        conn.execute(
+            "INSERT OR REPLACE INTO _meta(key, value) VALUES ('embed_fingerprint', ?)",
+            (fingerprint,),
+        )
+        conn.execute("RELEASE SAVEPOINT rebuild_chunk_vectors")
+    except Exception:
+        conn.execute("ROLLBACK TO SAVEPOINT rebuild_chunk_vectors")
+        conn.execute("RELEASE SAVEPOINT rebuild_chunk_vectors")
+        raise

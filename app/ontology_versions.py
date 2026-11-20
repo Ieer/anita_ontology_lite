@@ -73,6 +73,14 @@ def evaluate_candidate(conn: sqlite3.Connection, version_id: str) -> dict[str, A
     errors = ontology_documents.validate_document(candidate["snapshot"])
     if not errors:
         errors.extend(ontology_suggestions.validate_evidence(conn, candidate["snapshot"]))
+    if not errors:
+        errors.extend(
+            ontology_documents.validate_runtime_transition(
+                conn,
+                candidate["document_id"],
+                candidate["snapshot"],
+            )
+        )
     parent = get_version(conn, candidate["parent_version_id"]) if candidate["parent_version_id"] else None
     parent_snapshot = parent["snapshot"] if parent else {"entityTypes": [], "relationships": []}
     candidate_keys = _semantic_keys(candidate["snapshot"])
@@ -121,7 +129,12 @@ def decide_candidate(
         raise ValueError("Candidate did not pass structural validation")
     if decision == "accept" and ontology_suggestions.validate_evidence(conn, candidate["snapshot"]):
         raise ValueError("Candidate source evidence changed; re-evaluate before publishing")
-
+    if decision == "accept" and ontology_documents.validate_runtime_transition(
+        conn,
+        candidate["document_id"],
+        candidate["snapshot"],
+    ):
+        raise ValueError("Candidate would invalidate existing graph data; re-evaluate after migrating it")
     if decision == "accept":
         active = get_active_version(conn, candidate["document_id"])
         active_id = active["id"] if active else None
@@ -135,6 +148,14 @@ def decide_candidate(
             "INSERT INTO ontology_active_versions(document_id, version_id) VALUES (?, ?) "
             "ON CONFLICT(document_id) DO UPDATE SET version_id=excluded.version_id, published_at=datetime('now')",
             (candidate["document_id"], version_id),
+        )
+        conn.executemany(
+            "INSERT OR IGNORE INTO types(name) VALUES (?)",
+            [
+                (entity["name"],)
+                for entity in candidate["snapshot"].get("entityTypes", [])
+                if isinstance(entity, dict) and isinstance(entity.get("name"), str)
+            ],
         )
     else:
         conn.execute(
@@ -153,6 +174,8 @@ def activate_accepted_version(
     version = get_version(conn, version_id)
     if version is None or version["document_id"] != document_id or version["status"] != "accepted":
         raise ValueError("Only an accepted version of this document can be activated")
+    if ontology_documents.validate_runtime_transition(conn, document_id, version["snapshot"]):
+        raise ValueError("Accepted ontology would invalidate existing graph data; activation was refused")
     conn.execute(
         "INSERT INTO ontology_active_versions(document_id, version_id) VALUES (?, ?) "
         "ON CONFLICT(document_id) DO UPDATE SET version_id=excluded.version_id, published_at=datetime('now')",

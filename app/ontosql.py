@@ -17,7 +17,7 @@ import sqlite3
 import json
 from datetime import date
 
-from . import db as dbmod, graph, llm, local_data
+from . import db as dbmod, graph, llm, local_data, ontology_documents
 
 
 def mount_db(
@@ -300,6 +300,7 @@ def materialize_mappings(conn: sqlite3.Connection, mount_name: str) -> dict:
         stats = {**preview["summary"], "entities_created": 0, "facts_created": 0, "attrs_created": 0, "valid_from": preview["valid_from"]}
 
         def get_or_create_source_entity(table_key: str, source_key: str, name: str, entity_type: str) -> int:
+            ontology_documents.register_runtime_entity_type(conn, entity_type)
             existing = conn.execute(
                 "SELECT entity_id FROM external_entity_keys WHERE mount_name=? AND table_name=? AND source_sha256=? AND mapping_sha256=? AND source_key=?",
                 (mount_name, table_key, preview["source_sha256"], preview["mapping_sha256"], source_key),
@@ -344,6 +345,14 @@ def materialize_mappings(conn: sqlite3.Connection, mount_name: str) -> dict:
                     predicate = field_mapping["predicate"]
                     target_key = f"{table}.{field_mapping['column_name']}:{target_type}"
                     object_id = get_or_create_source_entity(target_key, str(value), str(value), target_type)
+                    ontology_documents.validate_runtime_fact(
+                        conn,
+                        predicate,
+                        subject_id,
+                        object_id,
+                        preview["valid_from"],
+                        None,
+                    )
                     conn.execute(
                         "INSERT INTO facts(subject_id, predicate, object_id, valid_from, source) VALUES (?, ?, ?, ?, ?)",
                         (subject_id, predicate, object_id, preview["valid_from"], f"sqlite_snapshot:{batch_id}:{table}.{field_mapping['column_name']}"),

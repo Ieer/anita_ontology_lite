@@ -79,6 +79,32 @@ def find_duplicates(conn: sqlite3.Connection, threshold: float = 0.8, low: float
 
 def merge_entities(conn: sqlite3.Connection, keep_id: int, merge_id: int, method: str = "manual") -> dict:
     """把 merge_id 合并进 keep_id：移动所有事实、标记 merged_into，并记录以便撤销。"""
+    if keep_id == merge_id:
+        raise ValueError("不能将实体合并到自身")
+    if not conn.execute("SELECT 1 FROM entities WHERE id=?", (keep_id,)).fetchone():
+        raise ValueError(f"保留实体 #{keep_id} 不存在")
+    if not conn.execute("SELECT 1 FROM entities WHERE id=?", (merge_id,)).fetchone():
+        raise ValueError(f"待合并实体 #{merge_id} 不存在")
+    from .ontology_documents import validate_runtime_fact
+
+    impacted = conn.execute(
+        "SELECT id, subject_id, predicate, object_id, valid_from, valid_to FROM facts "
+        "WHERE subject_id=? OR object_id=? ORDER BY id",
+        (merge_id, merge_id),
+    ).fetchall()
+    for fact in impacted:
+        subject_id = keep_id if fact["subject_id"] == merge_id else fact["subject_id"]
+        object_id = keep_id if fact["object_id"] == merge_id else fact["object_id"]
+        validate_runtime_fact(
+            conn,
+            fact["predicate"],
+            subject_id,
+            object_id,
+            fact["valid_from"],
+            fact["valid_to"],
+            exclude_fact_id=int(fact["id"]),
+        )
+
     moved: list[dict] = []
     for f in conn.execute("SELECT id FROM facts WHERE subject_id=?", (merge_id,)):
         moved.append({"fact_id": f["id"], "role": "subject"})
@@ -101,6 +127,26 @@ def undo_merge(conn: sqlite3.Connection, merge_record_id: int) -> dict:
     rec = conn.execute("SELECT * FROM entity_merges WHERE id=?", (merge_record_id,)).fetchone()
     if not rec:
         raise ValueError(f"合并记录 #{merge_record_id} 不存在")
+    from .ontology_documents import validate_runtime_fact
+
+    for moved_fact in json.loads(rec["moved_facts"]):
+        fact = conn.execute(
+            "SELECT id, subject_id, predicate, object_id, valid_from, valid_to FROM facts WHERE id=?",
+            (moved_fact["fact_id"],),
+        ).fetchone()
+        if fact is None:
+            continue
+        subject_id = rec["merged_id"] if moved_fact["role"] == "subject" else fact["subject_id"]
+        object_id = rec["merged_id"] if moved_fact["role"] == "object" else fact["object_id"]
+        validate_runtime_fact(
+            conn,
+            fact["predicate"],
+            subject_id,
+            object_id,
+            fact["valid_from"],
+            fact["valid_to"],
+            exclude_fact_id=int(fact["id"]),
+        )
     for m in json.loads(rec["moved_facts"]):
         if m["role"] == "subject":
             conn.execute("UPDATE facts SET subject_id=? WHERE id=?", (rec["merged_id"], m["fact_id"]))

@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import sqlite3
+from datetime import datetime, timezone
 
 # 本体公理（轻量版）：每个谓词的规则标志
 #   transitive  —— 传递：R(a,b) ∧ R(b,c) ⇒ R(a,c)
@@ -54,12 +55,27 @@ def derive_transitive(conn: sqlite3.Connection, predicates: set[str] | None = No
                 s, o = f["subject_id"], g["object_id"]
                 if s == o:  # 避免自环
                     continue
-                if _exists(conn, f["predicate"], s, o):  # 去重
+                interval = _intersect(
+                    (f["valid_from"], f["valid_to"]),
+                    (g["valid_from"], g["valid_to"]),
+                )
+                if interval is None:
+                    continue
+                valid_from, valid_to = interval
+                if _exists(conn, f["predicate"], s, o, valid_from, valid_to):
                     continue
 
-                # 推导事实的成立区间 = 两条前提的区间交集
-                valid_from = max(f["valid_from"], g["valid_from"])
-                valid_to = _min_open(f["valid_to"], g["valid_to"])
+                from .ontology_documents import validate_runtime_fact
+
+                validate_runtime_fact(
+                    conn,
+                    f["predicate"],
+                    s,
+                    o,
+                    valid_from,
+                    valid_to,
+                    check_cardinality=False,
+                )
 
                 conn.execute(
                     "INSERT INTO facts(subject_id, predicate, object_id, valid_from, valid_to, "
@@ -75,21 +91,51 @@ def derive_transitive(conn: sqlite3.Connection, predicates: set[str] | None = No
     return total
 
 
-def _exists(conn: sqlite3.Connection, predicate: str, s: int, o: int) -> bool:
-    r = conn.execute(
-        "SELECT 1 FROM facts WHERE predicate=? AND subject_id=? AND object_id=? AND status='active' LIMIT 1",
-        (predicate, s, o),
-    ).fetchone()
+def _exists(
+    conn: sqlite3.Connection,
+    predicate: str,
+    s: int,
+    o: int,
+    valid_from: str,
+    valid_to: str | None,
+) -> bool:
+    query = (
+        "SELECT 1 FROM facts WHERE predicate=? AND subject_id=? AND object_id=? AND status='active' "
+        "AND valid_from<=? AND "
+    )
+    params: list[str | int] = [predicate, s, o, valid_from]
+    if valid_to is None:
+        query += "valid_to IS NULL"
+    else:
+        query += "(valid_to IS NULL OR valid_to>=?)"
+        params.append(valid_to)
+    query += " LIMIT 1"
+    r = conn.execute(query, params).fetchone()
     return r is not None
 
 
+def _intersect(
+    left: tuple[str, str | None],
+    right: tuple[str, str | None],
+) -> tuple[str, str | None] | None:
+    """Return the non-empty intersection of two half-open validity intervals."""
+    valid_from = max(left[0], right[0])
+    valid_to = _min_open(left[1], right[1])
+    if valid_to is not None and valid_from >= valid_to:
+        return None
+    return valid_from, valid_to
+
+
 def _min_open(a: str | None, b: str | None) -> str | None:
-    """区间上界取交集：NULL 表示开放（无终点）。"""
     if a is None:
         return b
     if b is None:
         return a
     return min(a, b)
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
 
 
 def retract_derived(conn: sqlite3.Connection, fact_id: int, reason: str = "") -> int:
@@ -112,6 +158,7 @@ def retract_derived(conn: sqlite3.Connection, fact_id: int, reason: str = "") ->
 
     # 2) BFS 级联传播
     retracted = 0
+    now = _now()
     queue = [fact_id]
     seen: set[int] = set()
     while queue:
@@ -121,8 +168,8 @@ def retract_derived(conn: sqlite3.Connection, fact_id: int, reason: str = "") ->
                 continue
             seen.add(child)
             conn.execute(
-                "UPDATE facts SET status='retracted', retracted_because=? WHERE id=?",
-                (reason, child),
+                "UPDATE facts SET status='retracted', recorded_to=?, retracted_because=? WHERE id=?",
+                (now, reason, child),
             )
             retracted += 1
             queue.append(child)
@@ -203,8 +250,8 @@ def resolve_axiom_violation(conn: sqlite3.Connection, fact_id: int, choice: str,
         raise ValueError(f"choice 必须是 retract/accept/relax，收到 {choice!r}")
     if choice == "retract":
         conn.execute(
-            "UPDATE facts SET status='retracted', retracted_because=? WHERE id=?",
-            (f"axiom violation: {note}" if note else "axiom violation", fact_id),
+            "UPDATE facts SET status='retracted', recorded_to=?, retracted_because=? WHERE id=?",
+            (_now(), f"axiom violation: {note}" if note else "axiom violation", fact_id),
         )
     conn.execute(
         "INSERT INTO axiom_violations(fact_id, resolution, note) VALUES (?, ?, ?)",

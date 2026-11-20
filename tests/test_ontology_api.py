@@ -74,6 +74,25 @@ class OntologyDocumentApiTests(unittest.TestCase):
         self.assertEqual(response.status_code, 400)
         self.assertIn("Invalid RDF/XML", response.json()["detail"])
 
+    def test_subclass_api_rejects_self_and_transitive_cycles(self):
+        first = self.client.post(
+            "/api/ontology/subclass",
+            json={"child": "Person", "parent": "Agent"},
+        )
+        self.assertEqual(first.status_code, 200, first.text)
+
+        self_loop = self.client.post(
+            "/api/ontology/subclass",
+            json={"child": "Agent", "parent": "Agent"},
+        )
+        self.assertEqual(self_loop.status_code, 400)
+
+        cycle = self.client.post(
+            "/api/ontology/subclass",
+            json={"child": "Agent", "parent": "Person"},
+        )
+        self.assertEqual(cycle.status_code, 400)
+
     def test_imported_owl_is_exported_exactly_and_unknown_triples_survive_edits(self):
         custom = Namespace("https://example.org/custom#")
         source_graph = Graph().parse(

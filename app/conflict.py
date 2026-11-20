@@ -57,6 +57,17 @@ def resolve(
     if resolution not in RESOLUTIONS:
         raise ValueError(f"resolution 必须是 {RESOLUTIONS} 之一，收到 {resolution!r}")
 
+    from .ontology_documents import validate_runtime_fact
+
+    validate_runtime_fact(
+        conn,
+        new_fact["predicate"],
+        new_fact["subject_id"],
+        new_fact["object_id"],
+        new_fact["valid_from"],
+        new_fact.get("valid_to"),
+        check_cardinality=False,
+    )
     conflicts = detect(
         conn,
         new_fact["subject_id"],
@@ -80,8 +91,8 @@ def resolve(
         now = _now()
         for c in conflicts:
             conn.execute(
-                "UPDATE facts SET status='superseded', valid_to=?, superseded_by=? WHERE id=?",
-                (now, new_id, c["id"]),
+                "UPDATE facts SET status='superseded', valid_to=?, recorded_to=?, superseded_by=? WHERE id=?",
+                (now, now, new_id, c["id"]),
             )
             _record(conn, new_fact["subject_id"], new_fact["predicate"], c["id"], new_id, "close", note)
     else:  # keep：旧事实保持 active，与新事实并存

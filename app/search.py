@@ -85,8 +85,8 @@ def delete_indexed_document(conn: sqlite3.Connection, document_id: int, commit: 
 def _insert_chunks(conn: sqlite3.Connection, document_id: int, content: str, chunk_size: int, vector_index: bool = True) -> None:
     for sequence, chunk in enumerate(_split_chunks(content, chunk_size)):
         cursor = conn.execute(
-            "INSERT INTO chunks(document_id, seq, content) VALUES (?, ?, ?)",
-            (document_id, sequence, chunk),
+            "INSERT INTO chunks(document_id, seq, content, vector_indexed) VALUES (?, ?, ?, ?)",
+            (document_id, sequence, chunk, int(vector_index)),
         )
         if vector_index:
             conn.execute(

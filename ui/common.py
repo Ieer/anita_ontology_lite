@@ -22,7 +22,7 @@ def page_header(active: str):
                 [
                     dcc.Link(label, href=href, className=f"page-link{' active' if key == active or (active == 'share' and key == 'designer') else ''}")
                     for label, href, key in links
-                ],
+                ] + [html.A("账号设置", href="/account", className="page-link")],
                 className="page-links",
             ),
             html.Button(

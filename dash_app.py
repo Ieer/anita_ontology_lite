@@ -9,6 +9,7 @@ import hmac
 import ipaddress
 import json
 import os
+from datetime import date
 
 import dash
 import dash_cytoscape as cyto
@@ -20,42 +21,23 @@ from app import conflict, db, graph, ontology, ontosql, reason, search
 
 app = dash.Dash(__name__, suppress_callback_exceptions=True)
 app.title = "Utopia Lite · 知识图谱"
+DEFAULT_AS_OF = date.today().isoformat()
 
 
 @app.server.before_request
-def protect_remote_data_callbacks():
-    if request.path != "/_dash-update-component" or request.method != "POST":
-        return None
+def protect_remote_dash_access():
     client_host = request.remote_addr or ""
+    has_forwarded_client = bool(request.headers.get("x-forwarded-for"))
     try:
-        if ipaddress.ip_address(client_host).is_loopback:
+        if not has_forwarded_client and ipaddress.ip_address(client_host).is_loopback:
             return None
     except ValueError:
-        if client_host == "testclient":
+        if not has_forwarded_client and client_host == "testclient":
             return None
-    payload = request.get_json(silent=True) or {}
-    protected_ids = ("local-source-", "local-map-", "local-materialize-", "local-markdown-", "cm-map-btn", "cm-materialize-btn", "designer-suggestion-")
-
-    def has_protected_id(value):
-        if isinstance(value, dict):
-            component_id = value.get("id")
-            if component_id == "route-location" and value.get("value") == "/data":
-                return True
-            if isinstance(component_id, str) and component_id.startswith(protected_ids):
-                return True
-            return any(has_protected_id(item) for item in value.values())
-        if isinstance(value, list):
-            return any(has_protected_id(item) for item in value)
-        if isinstance(value, str) and value.startswith("_"):
-            return any(component_id in value for component_id in protected_ids)
-        return False
-
-    if not has_protected_id(payload):
-        return None
     expected = os.environ.get("UTOPIA_LOCAL_ADMIN_TOKEN", "")
     supplied = request.headers.get("x-utopia-local-token", "")
     if not expected or not hmac.compare_digest(supplied, expected):
-        abort(403, description="本地数据操作仅限本机；远程访问需管理员令牌。")
+        abort(403, description="远程 Dash 访问需要由可信代理注入管理员令牌。")
     return None
 
 from ui.catalogue import catalogue_layout, register_catalogue_callbacks
@@ -63,16 +45,23 @@ from ui.data_sources import local_data_layout, register_data_source_callbacks
 from ui.designer import designer_layout, register_designer_callbacks
 from ui.learn import learn_layout, register_learn_callbacks
 from ui.share import register_share_callbacks, share_layout
+from ui.auth import register_auth
+
+register_auth(app.server)
 
 # 基础样式：节点圆、边带标签
 STYLESHEET = [
-    {"selector": "node", "style": {"label": "data(label)", "background-color": "#566075", "border-width": 6, "border-color": "#e2e6ec", "color": "#262a30", "font-size": 11, "font-weight": 600, "text-valign": "bottom", "text-margin-y": 9, "text-wrap": "wrap", "text-max-width": 130, "width": 36, "height": 36}},
-    {"selector": 'node[type = "Person"]', "style": {"background-color": "#167568", "border-color": "#d4eee7"}},
-    {"selector": 'node[type = "Company"]', "style": {"background-color": "#a83f58", "border-color": "#f4dce3", "shape": "round-rectangle"}},
-    {"selector": 'node[type = "Project"]', "style": {"background-color": "#5166ae", "border-color": "#e0e5fa", "shape": "diamond", "width": 44, "height": 44}},
-    {"selector": "edge", "style": {"label": "data(label)", "curve-style": "bezier", "target-arrow-shape": "triangle", "width": 1.4, "line-color": "#b0bac1", "target-arrow-color": "#89959e", "font-size": 10, "color": "#525c65", "text-background-color": "#fafbfc", "text-background-opacity": 0.92, "text-background-padding": "3px", "text-rotation": "autorotate"}},
-    {"selector": "edge.derived", "style": {"line-style": "dashed", "line-color": "#ab702b", "target-arrow-color": "#ab702b"}},
-    {"selector": ":selected", "style": {"border-width": 6, "border-color": "#e6a9b8", "line-color": "#a83f58", "target-arrow-color": "#a83f58", "z-index": 10}},
+    {"selector": "node", "style": {"label": "data(display_name)", "background-color": "#7594b4", "border-width": 2, "border-color": "#c0d8e8", "color": "#262a30", "font-family": "sans-serif", "font-size": 12, "font-weight": 500, "text-valign": "bottom", "text-margin-y": 8, "text-background-color": "#f0f5fa", "text-background-opacity": 0.9, "text-background-shape": "roundrectangle", "text-background-padding": "4px", "width": "mapData(degree, 0, 20, 24, 48)", "height": "mapData(degree, 0, 20, 24, 48)"}},
+    {"selector": 'node[type = "Person"]', "style": {"background-color": "#2eb6a0", "border-color": "#9ae4d3"}},
+    {"selector": 'node[type = "Company"]', "style": {"background-color": "#dc718f", "border-color": "#efb5c6", "shape": "round-rectangle"}},
+    {"selector": 'node[type = "Project"]', "style": {"background-color": "#8293ee", "border-color": "#c4ccff", "shape": "diamond"}},
+    {"selector": "edge", "style": {"label": "data(label)", "curve-style": "bezier", "control-point-step-size": 36, "target-arrow-shape": "triangle", "arrow-scale": 0.8, "width": 1.2, "opacity": 0.5, "line-color": "#7895ad", "target-arrow-color": "#7895ad", "font-family": "sans-serif", "font-size": 10, "color": "#525c65", "text-background-color": "#fafbfc", "text-background-opacity": 0.92, "text-background-padding": "3px", "text-rotation": "none"}},
+    {"selector": "edge.derived", "style": {"line-style": "dashed", "line-color": "#c59849", "target-arrow-color": "#c59849"}},
+    {"selector": ".graph2d-muted", "style": {"opacity": 0.12, "text-opacity": 0}},
+    {"selector": "edge.graph2d-focus", "style": {"opacity": 1, "width": 2.2, "line-color": "#2eb6a0", "target-arrow-color": "#2eb6a0", "z-index": 5}},
+    {"selector": "node.graph2d-focus", "style": {"border-color": "#66cfb9", "border-width": 3, "z-index": 6}},
+    {"selector": ":selected", "style": {"border-width": 4, "border-color": "#30b69e", "line-color": "#30b69e", "target-arrow-color": "#30b69e", "z-index": 10}},
+    {"selector": ".graph2d-label-hidden", "style": {"text-opacity": 0}},
 ]
 
 # 本体层级图样式：用形状与颜色区分根类型、直接子类和更深层类型。
@@ -159,6 +148,15 @@ def build_elements(
         if r["derived"]:
             e["classes"] = "derived"  # 虚线表示推导事实
         edges.append(e)
+    neighbors = {node["data"]["id"]: set() for node in nodes}
+    for edge in edges:
+        source, target = edge["data"]["source"], edge["data"]["target"]
+        neighbors[source].add(target)
+        neighbors[target].add(source)
+    for node in nodes:
+        data = node["data"]
+        data["degree"] = len(neighbors[data["id"]])
+        data["display_name"] = data["name"] if len(data["name"]) <= 24 else data["name"][:23] + "…"
     conn.close()
     return nodes + edges
 
@@ -198,6 +196,7 @@ def workbench_layout():
                         dcc.Link("设计器", href="/designer", className="page-link"),
                         dcc.Link("数据", href="/data", className="page-link"),
                         dcc.Link("学习", href="/learn", className="page-link"),
+                        html.A("账号设置", href="/account", className="page-link"),
                     ],
                     className="page-links",
                 ),
@@ -220,7 +219,7 @@ def workbench_layout():
                         dcc.Input(
                             id="asof",
                             type="text",
-                            value="2023-06-01",
+                            value=DEFAULT_AS_OF,
                             placeholder="如 2020-06-01",
                             debounce=True,
                             className="field-control",
@@ -258,13 +257,13 @@ def workbench_layout():
                                         html.P("KNOWLEDGE EXPLORER", className="canvas-subtitle"),
                                     ]
                                 ),
-                                html.Span("AS OF 2023-06-01", id="canvas-asof-label", className="canvas-chip"),
+                                html.Span(f"AS OF {DEFAULT_AS_OF}", id="canvas-asof-label", className="canvas-chip"),
                             ],
                             className="canvas-header",
                         ),
                         cyto.Cytoscape(
                             id="graph",
-                            elements=build_elements("2023-06-01"),
+                            elements=build_elements(DEFAULT_AS_OF),
                             layout={"name": "cose"},
                             className="graph-canvas",
                             style={"width": "100%", "height": "clamp(400px, 65vh, 820px)"},
@@ -661,8 +660,8 @@ def workbench_layout():
                         ),
                     ]
     graph_header, graph_canvas, *tools = graph_and_tools
-    graph_canvas.layout = {"name": "cose", "padding": 55, "animate": False, "nodeRepulsion": 12000, "idealEdgeLength": 110}
-    graph_canvas.minZoom = 0.2
+    graph_canvas.layout = graph_layout("cose")
+    graph_canvas.minZoom = 0.05
     graph_canvas.maxZoom = 3
     graph_canvas.responsive = True
     search_panel, inspector_panel = context_panels
@@ -747,13 +746,57 @@ def workbench_layout():
                                 ],
                                 className="studio-view-actions",
                             ),
+                            html.Button(
+                                html.Img(id="graph-preview-icon", src="/assets/icons/maximize.svg", alt=""),
+                                id="graph-preview-toggle",
+                                n_clicks=0,
+                                className="studio-icon-button graph-preview-toggle",
+                                title="全屏预览图谱",
+                                **{"aria-label": "全屏预览图谱", "aria-expanded": "false", "aria-controls": "graph-viewport-shell"},
+                            ),
                             html.Div(id="graph-render-status", className="graph-render-status", role="status"),
                         ],
                         className="studio-toolbar",
                     ),
                     html.Div(
                         [
-                            html.Div(graph_canvas, id="graph-2d-view", className="graph-render-view"),
+                            html.Div(
+                                [
+                                    html.Div(
+                                        [
+                                            html.Div([html.Span("RELATION EXPLORER"), html.Strong("二维关系网络")], className="graph-2d-heading"),
+                                            html.Div(
+                                                [
+                                                    html.Div(
+                                                        [
+                                                            html.Label("搜索并定位二维实体", htmlFor="graph-2d-search", className="graph-2d-search-label"),
+                                                            dcc.Input(id="graph-2d-search", type="search", placeholder="搜索实体，定位关系中心…", autoComplete="off", className="graph-explorer-search"),
+                                                            html.Div(id="graph-2d-results", hidden=True, className="graph-explorer-results", **{"aria-label": "二维实体搜索结果"}),
+                                                        ],
+                                                        className="graph-explorer-search-wrap",
+                                                    ),
+                                                    html.Div(
+                                                        [
+                                                            html.Button("邻域聚焦", id="graph-2d-neighbors", type="button", title="选择实体后淡化非直接关联的节点与关系", **{"aria-pressed": "true"}),
+                                                            html.Button("智能标签", id="graph-2d-labels", type="button", title="减少重叠标签；关闭后显示全部标签", **{"aria-pressed": "true"}),
+                                                            html.Button("全图视角", id="graph-2d-reset", type="button"),
+                                                        ],
+                                                        className="graph-explorer-toggles",
+                                                    ),
+                                                ],
+                                                className="graph-2d-controls",
+                                            ),
+                                            html.Div(id="graph-2d-context", className="graph-2d-context", role="status"),
+                                            html.Div(id="graph-2d-status", className="graph-render-status", role="status"),
+                                        ],
+                                        className="graph-2d-panel",
+                                    ),
+                                    html.Div(graph_canvas, className="graph-2d-stage"),
+                                    html.Div("拖动节点整理 · 拖动画布平移 · 滚轮缩放 · 双击实体定位", className="graph-2d-help"),
+                                ],
+                                id="graph-2d-view",
+                                className="graph-render-view graph-2d-canvas",
+                            ),
                             html.Div(
                                 html.Div(id="graph-3d-status", className="graph-3d-status", role="status"),
                                 id="graph-3d-view",
@@ -779,7 +822,8 @@ def workbench_layout():
                                 className="graph-legend",
                             ),
                         ],
-                        className="graph-viewport-shell",
+                        id="graph-viewport-shell",
+                        className="graph-viewport-shell graph-viewport-2d",
                     ),
                     html.Div(
                         [html.Span("未选择实体", id="graph-selection-label"), html.Button("填入主体", id="use-selected-entity", n_clicks=0, disabled=True, className="button")],
@@ -830,11 +874,15 @@ def workbench_layout():
             workspace,
             dcc.Store(id="graph-viewport"),
             dcc.Store(id="graph-3d-event"),
+            dcc.Store(id="graph-2d-event"),
             dcc.Store(id="graph-selection"),
             dcc.Store(id="graph-3d-selection-sync"),
             dcc.Store(id="graph-render-error"),
+            dcc.Store(id="graph-preview-active", data=False),
+            dcc.Store(id="graph-preview-resize"),
             dcc.Store(id="workflow-collapsed", storage_type="session", data=False),
         ],
+        id="studio-shell",
         className="app-shell studio-shell",
     )
 
@@ -855,6 +903,69 @@ def switch_workflow(mode):
 )
 def toggle_workflow_panel(_clicks, collapsed):
     return not bool(collapsed)
+
+
+@app.callback(
+    Output("graph-preview-active", "data"),
+    Input("graph-preview-toggle", "n_clicks"),
+    State("graph-preview-active", "data"),
+    prevent_initial_call=True,
+)
+def toggle_graph_preview(_clicks, active):
+    return not bool(active)
+
+
+@app.callback(
+    Output("studio-shell", "className"),
+    Output("graph-preview-icon", "src"),
+    Output("graph-preview-toggle", "title"),
+    Output("graph-preview-toggle", "aria-label"),
+    Output("graph-preview-toggle", "aria-expanded"),
+    Input("graph-preview-active", "data"),
+)
+def render_graph_preview(active):
+    if active:
+        return (
+            "app-shell studio-shell graph-preview-active",
+            "/assets/icons/minimize-2.svg",
+            "退出全屏预览",
+            "退出全屏预览",
+            "true",
+        )
+    return "app-shell studio-shell", "/assets/icons/maximize.svg", "全屏预览图谱", "全屏预览图谱", "false"
+
+
+app.clientside_callback(
+    """
+    function(active, renderMode) {
+        if (window.__utopiaGraphPreviewEscape) {
+            document.removeEventListener('keydown', window.__utopiaGraphPreviewEscape);
+            window.__utopiaGraphPreviewEscape = null;
+        }
+        if (active) {
+            window.__utopiaGraphPreviewEscape = function(event) {
+                if (event.key === 'Escape') {
+                    dash_clientside.set_props('graph-preview-active', {data: false});
+                    requestAnimationFrame(() => document.getElementById('graph-preview-toggle')?.focus());
+                }
+            };
+            document.addEventListener('keydown', window.__utopiaGraphPreviewEscape);
+        }
+        requestAnimationFrame(() => requestAnimationFrame(() => {
+            const container = document.getElementById('graph');
+            const cy = container && container._cyreg && container._cyreg.cy;
+            if (cy && !cy.destroyed()) cy.resize();
+            const host = document.getElementById('graph-3d-view');
+            const graph = host && host.__utopiaGraph3d && host.__utopiaGraph3d.graph;
+            if (graph && host.clientWidth && host.clientHeight) graph.width(host.clientWidth).height(host.clientHeight);
+        }));
+        return active || false;
+    }
+    """,
+    Output("graph-preview-resize", "data"),
+    Input("graph-preview-active", "data"),
+    Input("graph-render-mode", "value"),
+)
 
 
 @app.callback(
@@ -999,7 +1110,7 @@ def graph_metrics(elements):
 
 @app.callback(Output("graph", "layout"), Input("graph-layout-mode", "value"))
 def graph_layout(mode):
-    return {"name": mode if mode in ("cose", "circle", "breadthfirst") else "cose", "fit": True, "padding": 55, "animate": False, "randomize": False, "nodeRepulsion": 12000, "idealEdgeLength": 110}
+    return {"name": mode if mode in ("cose", "circle", "breadthfirst") else "cose", "fit": True, "padding": 48, "animate": False, "randomize": True, "nodeRepulsion": 6500, "idealEdgeLength": 90, "componentSpacing": 90, "nodeOverlap": 16, "numIter": 750, "nodeDimensionsIncludeLabels": False}
 
 
 @app.callback(
@@ -1009,6 +1120,7 @@ def graph_layout(mode):
     Output("graph-3d-layout-control", "style"),
     Output("graph-download", "title"),
     Output("graph-download", "aria-label"),
+    Output("graph-viewport-shell", "className"),
     Input("graph-render-mode", "value"),
 )
 def switch_graph_renderer(mode):
@@ -1020,12 +1132,24 @@ def switch_graph_renderer(mode):
         {"display": "flex"} if use_3d else {"display": "none"},
         "导出当前三维视角 PNG" if use_3d else "导出完整图谱 PNG",
         "导出当前三维视角 PNG" if use_3d else "导出完整图谱 PNG",
+        "graph-viewport-shell" if use_3d else "graph-viewport-shell graph-viewport-2d",
     )
 
 
 @app.callback(Output("graph-render-status", "children"), Input("graph-render-error", "data"), Input("graph-render-mode", "value"))
 def show_graph_render_error(message, mode):
     return "" if mode == "3d" else (message or "")
+
+
+app.clientside_callback(
+    """
+    function(elements, selection, renderMode) {
+        return window.utopiaGraph2d.update(selection, renderMode === "2d");
+    }
+    """,
+    Output("graph-2d-status", "children"),
+    Input("graph", "elements"), Input("graph-selection", "data"), Input("graph-render-mode", "value"),
+)
 
 
 app.clientside_callback(
@@ -1077,7 +1201,7 @@ app.clientside_callback(
         if (!cy || cy.destroyed()) return dash_clientside.no_update;
         if (trigger === 'graph-fit') {
             cy.resize();
-            cy.fit(cy.elements(), 55);
+            window.utopiaGraph2d.fit();
         } else {
             const factor = trigger === 'graph-zoom-in' ? 1.25 : 0.8;
             cy.zoom({
@@ -1095,11 +1219,16 @@ app.clientside_callback(
 )
 
 
-@app.callback(Output("graph", "generateImage"), Input("graph-download", "n_clicks"), State("graph-render-mode", "value"), prevent_initial_call=True)
-def download_graph(_clicks, render_mode="2d"):
-    if render_mode == "3d":
-        return dash.no_update
-    return {"type": "png", "action": "download", "filename": "utopia-graph", "options": {"bg": "#fafbfc", "full": True, "scale": 2}}
+app.clientside_callback(
+    """
+    function(clicks, mode) {
+        if (mode === "2d") window.utopiaGraph2d.exportPng();
+        return dash_clientside.no_update;
+    }
+    """,
+    Output("graph", "generateImage"), Input("graph-download", "n_clicks"),
+    State("graph-render-mode", "value"), prevent_initial_call=True,
+)
 
 
 @app.callback(
@@ -1107,11 +1236,12 @@ def download_graph(_clicks, render_mode="2d"):
     Input("graph", "tapNodeData"),
     Input("graph", "tapEdgeData"),
     Input("graph-3d-event", "data"),
+    Input("graph-2d-event", "data"),
     Input("graph", "elements"),
     Input("clear-inspector-btn", "n_clicks"),
     State("graph-selection", "data"),
 )
-def update_graph_selection(node, edge, three_d_event, elements, _clear_clicks, current):
+def update_graph_selection(node, edge, three_d_event, two_d_event, elements, _clear_clicks, current):
     triggered = dash.callback_context.triggered
     if not triggered:
         return dash.no_update
@@ -1124,6 +1254,8 @@ def update_graph_selection(node, edge, three_d_event, elements, _clear_clicks, c
         kind, selected_id = "edge", (edge or {}).get("id")
     elif prop_id == "graph-3d-event.data":
         kind, selected_id = (three_d_event or {}).get("kind"), (three_d_event or {}).get("id")
+    elif prop_id == "graph-2d-event.data":
+        kind, selected_id = (two_d_event or {}).get("kind"), (two_d_event or {}).get("id")
     elif current:
         kind, selected_id = current.get("kind"), current.get("id")
     else:
@@ -1221,22 +1353,37 @@ app.clientside_callback(
     function(mode) {
         if (mode !== "dark" && mode !== "light") return dash_clientside.no_update;
         window.__utopiaThemeMode = mode;
+        const styleNode = node => node.style("color", window.__utopiaThemeMode === "dark" ? "#f1f3f5" : "#262a30")
+            .style("text-background-color", window.__utopiaThemeMode === "dark" ? "#152c42" : "#f0f5fa");
+        const styleEdge = edge => {
+            const dark = window.__utopiaThemeMode === "dark";
+            edge.style("color", dark ? "#d1d7de" : "#525c65")
+                .style("text-background-color", dark ? "#20262d" : "#fafbfc")
+                .style("text-background-opacity", dark ? 0.96 : 0.92);
+        };
         const applyGraphTheme = function() {
             const container = document.getElementById("graph");
             const cy = container && container._cyreg && container._cyreg.cy;
             if (cy && !(typeof cy.destroyed === "function" && cy.destroyed())) {
-                const dark = window.__utopiaThemeMode === "dark";
-                cy.nodes().style("color", dark ? "#f1f3f5" : "#262a30");
-                cy.edges()
-                    .style("color", dark ? "#d1d7de" : "#525c65")
-                    .style("text-background-color", dark ? "#20262d" : "#fafbfc")
-                    .style("text-background-opacity", dark ? 0.96 : 0.92);
+                if (cy !== window.__utopiaThemedCy) {
+                    window.__utopiaThemedCy = cy;
+                    cy.on("add", "node", event => styleNode(event.target));
+                    cy.on("add", "edge", event => styleEdge(event.target));
+                }
+                styleNode(cy.nodes());
+                styleEdge(cy.edges());
             }
             if (window.utopiaGraph3d) window.utopiaGraph3d.setTheme(window.__utopiaThemeMode);
         };
         window.__utopiaApplyGraphTheme = applyGraphTheme;
         if (!window.__utopiaThemeObserver) {
-            window.__utopiaThemeObserver = new MutationObserver(() => window.__utopiaApplyGraphTheme());
+            window.__utopiaThemeObserver = new MutationObserver(() => {
+                const container = document.getElementById("graph");
+                const cy = container && container._cyreg && container._cyreg.cy;
+                if (cy && cy !== window.__utopiaThemedCy && !(typeof cy.destroyed === "function" && cy.destroyed())) {
+                    window.__utopiaApplyGraphTheme();
+                }
+            });
             window.__utopiaThemeObserver.observe(document.documentElement, {childList: true, subtree: true});
         }
         applyGraphTheme();

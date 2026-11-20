@@ -346,13 +346,16 @@ def _sample_instances(
             query += " AND f.valid_from<=? AND (f.valid_to IS NULL OR f.valid_to>?)"
             params.extend((as_of, as_of))
         if believed_at:
-            query += (
-                " AND f.asserted_at<=? AND (f.status='active' OR "
-                "(f.status='superseded' AND NOT EXISTS ("
-                "SELECT 1 FROM facts replacement WHERE replacement.id=f.superseded_by "
-                "AND replacement.asserted_at<=?)))"
+            belief_time = (
+                f"{believed_at}T23:59:59.999999"
+                if len(believed_at) == 10
+                else believed_at
             )
-            params.extend((believed_at, believed_at))
+            query += (
+                " AND julianday(f.asserted_at)<=julianday(?) "
+                "AND (f.recorded_to IS NULL OR julianday(f.recorded_to)>julianday(?))"
+            )
+            params.extend((belief_time, belief_time))
         else:
             query += " AND f.status='active'"
         query += " ORDER BY f.id DESC LIMIT 3"

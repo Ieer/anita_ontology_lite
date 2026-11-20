@@ -21,7 +21,7 @@ CREATE TABLE IF NOT EXISTS entities (
 
 -- 事实（边），核心是「双时态」两个时间维度：
 --   valid_from / valid_to   —— 真实世界时间线：这件事在现实里何时成立
---   asserted_at             —— 系统认知时间线：系统何时「相信/记录」了它
+--   asserted_at / recorded_to —— 系统认知时间线：系统何时开始/停止相信该版本
 -- 纠错不覆盖：status='superseded' 关闭旧版本，superseded_by 链到新版本，
 --   保留「系统曾经是怎么认为的」完整历史（Utopia 的 bitemporal 精髓）。
 CREATE TABLE IF NOT EXISTS facts (
@@ -32,6 +32,7 @@ CREATE TABLE IF NOT EXISTS facts (
     valid_from    TEXT    NOT NULL,             -- ISO 日期，如 '2020-01-01'
     valid_to      TEXT,                         -- NULL = 至今（开放区间）
     asserted_at   TEXT    NOT NULL DEFAULT (datetime('now')),
+    recorded_to   TEXT,                         -- 系统不再相信该版本的时间（NULL = 当前仍相信）
     superseded_by INTEGER REFERENCES facts(id), -- 被哪个新事实取代
     source        TEXT,                         -- 事实来源（溯源）
     derived       INTEGER NOT NULL DEFAULT 0,   -- 0=断言 1=推导（推理层写入）
@@ -67,7 +68,8 @@ CREATE TABLE IF NOT EXISTS chunks (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
     document_id INTEGER NOT NULL REFERENCES documents(id),
     seq         INTEGER NOT NULL,               -- 在原文档中的顺序
-    content     TEXT    NOT NULL
+    content     TEXT    NOT NULL,
+    vector_indexed INTEGER NOT NULL DEFAULT 1
 );
 
 -- 全文检索：FTS5 虚拟表（外部内容表，不重复存储，直接索引 chunks.content）
@@ -214,7 +216,22 @@ CREATE TABLE IF NOT EXISTS users (
     username      TEXT NOT NULL UNIQUE,
     password_hash TEXT NOT NULL,
     role          TEXT NOT NULL DEFAULT 'viewer',  -- owner | admin | editor | viewer
+    must_change_password INTEGER NOT NULL DEFAULT 0,
     created_at    TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE TABLE IF NOT EXISTS auth_sessions (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    token_hash TEXT NOT NULL UNIQUE,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    expires_at TEXT NOT NULL,
+    revoked_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_auth_sessions_user ON auth_sessions(user_id);
+CREATE TABLE IF NOT EXISTS auth_login_attempts (
+    identity_hash TEXT PRIMARY KEY,
+    window_start INTEGER NOT NULL,
+    attempts INTEGER NOT NULL
 );
 
 -- Ontology2SQL：挂载外部数据库 + 表→本体映射

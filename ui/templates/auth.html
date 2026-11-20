@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>{{ '登录' if mode == 'login' else '账号设置' }} · Utopia Lite</title>
+  <link rel="icon" href="/assets/icons/box-3d.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/assets/auth.css">
+  <script src="/assets/auth-form.js" defer></script>
+</head>
+<body class="auth-page">
+  <div class="auth-shell">
+    <header class="auth-header">
+      <a class="auth-brand" href="{{ '/login' if mode == 'login' else '/' }}" aria-label="Utopia Lite 首页">
+        <span class="auth-mark">U<span></span></span>
+        <span>Utopia <strong>Lite</strong><small>知识工程工作台</small></span>
+      </a>
+      <span class="auth-edition"><span></span> PRIVATE WORKSPACE</span>
+    </header>
+    <main class="auth-main">
+      <section class="auth-story" aria-label="知识工程工作台介绍">
+        <div class="auth-eyebrow"><span></span> CONNECT KNOWLEDGE. CREATE CLARITY.</div>
+        <h1>让知识相连，<br>让洞察<span>发生。</span></h1>
+        <p class="auth-intro">从本体建模到关系探索，<br>在同一空间，构建可信的知识世界。</p>
+        <div class="auth-network" aria-hidden="true">
+          <svg viewBox="0 0 580 280" fill="none">
+            <defs>
+              <radialGradient id="halo">
+                <stop stop-color="#5cdbca" stop-opacity=".2"/>
+                <stop offset="1" stop-color="#5cdbca" stop-opacity="0"/>
+              </radialGradient>
+              <linearGradient id="edge"><stop stop-color="#65d9c9"/><stop offset="1" stop-color="#668fa6"/></linearGradient>
+            </defs>
+            <ellipse cx="288" cy="145" rx="240" ry="130" fill="url(#halo)"/>
+            <g stroke="#3d6468" stroke-opacity=".45">
+              <ellipse cx="288" cy="145" rx="210" ry="97"/>
+              <ellipse cx="288" cy="145" rx="152" ry="66" transform="rotate(-18 288 145)"/>
+              <path d="M75 145H500M288 23V265" stroke-dasharray="3 8"/>
+            </g>
+            <g stroke="url(#edge)" stroke-opacity=".55">
+              <path d="M112 92L282 135L435 65L463 190L282 135L167 222L112 92L435 65M167 222L463 190M282 135L317 247"/>
+            </g>
+            <g fill="#0d272e" stroke="#57c2b5">
+              <circle cx="112" cy="92" r="13"/><circle cx="435" cy="65" r="9"/>
+              <circle cx="463" cy="190" r="17"/><circle cx="167" cy="222" r="10"/>
+              <circle cx="317" cy="247" r="6"/>
+            </g>
+            <circle class="auth-pulse" cx="282" cy="135" r="36" stroke="#7ee0d1" stroke-opacity=".25"/>
+            <circle cx="282" cy="135" r="23" fill="#113c42" stroke="#84e0d0"/>
+            <circle cx="282" cy="135" r="7" fill="#a2f1e0"/>
+            <g fill="#a9c5cc" font-family="sans-serif" font-size="11" letter-spacing="2">
+              <text x="66" y="65">ONTOLOGY</text><text x="406" y="42">EVIDENCE</text>
+              <text x="439" y="230">INSIGHT</text><text x="113" y="253">RELATIONS</text>
+              <text x="249" y="185" fill="#a2f1e0">KNOWLEDGE</text>
+            </g>
+          </svg>
+          <div class="auth-network-caption"><span>01 — 关系空间</span><span>以结构理解复杂</span></div>
+        </div>
+        <div class="auth-capabilities">
+          <span><b>本体建模</b><small>定义业务语义</small></span>
+          <span><b>图谱探索</b><small>发现实体关联</small></span>
+          <span><b>证据溯源</b><small>保留认知轨迹</small></span>
+        </div>
+      </section>
+      <section class="auth-card" aria-labelledby="auth-title">
+        <div class="auth-card-kicker"><svg class="auth-lock" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 4 6v6c0 5 8 9 8 9s8-4 8-9V6Z"/><path d="m8 12 3 3 5-6"/></svg> {{ 'WORKSPACE ACCESS' if mode == 'login' else 'ACCOUNT & SECURITY' }}</div>
+        <h2 id="auth-title">{{ '欢迎回来' if mode == 'login' else '账号设置' }}</h2>
+        <p class="auth-card-intro">{{ '登录，继续你的知识探索。' if mode == 'login' else '管理登录身份，让工作空间始终由你掌控。' }}</p>
+        {% if error %}<div class="auth-notice auth-error" role="alert">{{ error }}</div>{% endif %}
+        {% if updated %}<div class="auth-notice auth-success" role="status">账号已更新，所有旧会话已退出。请使用新凭据登录。</div>{% endif %}
+        {% if must_change %}<div class="auth-notice" role="status">首次登录请先修改初始密码，再进入工作台。</div>{% endif %}
+        <form class="auth-form" method="post" action="{{ '/login' if mode == 'login' else '/account' }}">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          {% if mode == 'login' %}<input type="hidden" name="next" value="{{ next_path }}">{% endif %}
+          <label for="username">用户名</label>
+          <div class="auth-input-wrap">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="3.5"/><path d="M5 21v-2a7 7 0 0 1 14 0v2"/></svg>
+            <input id="username" name="username" value="{{ username }}" placeholder="输入用户名" autocomplete="username" maxlength="80" required autofocus spellcheck="false">
+          </div>
+          <label for="password">{{ '密码' if mode == 'login' else '当前密码' }}</label>
+          <div class="auth-input-wrap">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3M12 14v3"/></svg>
+            <input id="password" name="{{ 'password' if mode == 'login' else 'current_password' }}" type="password" placeholder="{{ '输入密码' if mode == 'login' else '验证当前密码' }}" autocomplete="current-password" required>
+            <button type="button" class="auth-reveal" data-password-toggle="password" aria-label="显示密码" aria-pressed="false">显示</button>
+          </div>
+          {% if mode == 'account' %}
+          <label for="new-password">新密码 <small>{{ '必填' if must_change else '仅修改用户名时可留空' }}</small></label>
+          <div class="auth-input-wrap auth-input-plain">
+            <input id="new-password" name="new_password" type="password" placeholder="至少 12 个字符，建议使用长口令" autocomplete="new-password" minlength="12" aria-describedby="password-help" {% if must_change %}required{% endif %}>
+            <button type="button" class="auth-reveal" data-password-toggle="new-password" aria-label="显示新密码" aria-pressed="false">显示</button>
+          </div>
+          <label for="confirm-password">确认新密码</label>
+          <div class="auth-input-wrap auth-input-plain">
+            <input id="confirm-password" name="confirm_password" type="password" placeholder="再次输入新密码" autocomplete="new-password" minlength="12" {% if must_change %}required{% endif %}>
+          </div>
+          <p id="password-help" class="auth-help">保存后，所有设备上的旧会话将失效，需要重新登录。</p>
+          {% else %}
+          <div class="auth-form-meta"><span>管理员访问</span><span>会话有效期 12 小时</span></div>
+          {% endif %}
+          <button class="auth-submit" type="submit" {% if mode == 'login' and not initialized %}disabled{% endif %}>
+            {{ '进入工作台' if mode == 'login' else '保存修改并重新登录' }} <span aria-hidden="true">↗</span>
+          </button>
+        </form>
+        {% if mode == 'account' %}
+        <div class="auth-account-actions">
+          {% if not must_change %}<a href="/">返回工作台</a>{% else %}<span>完成设置即可进入</span>{% endif %}
+          <form method="post" action="/logout"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button type="submit">退出登录</button></form>
+        </div>
+        {% else %}
+        <p class="auth-card-note">仅限授权用户访问。忘记密码请联系部署管理员。</p>
+        {% endif %}
+        <div class="auth-card-footer"><span></span> 你的知识资产，在你的掌控之中</div>
+      </section>
+    </main>
+    <footer class="auth-footer"><span>UTOPIA LITE / KNOWLEDGE ENGINEERING</span><span>本体 · 关系 · 洞察</span></footer>
+  </div>
+</body>
+</html>

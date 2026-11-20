@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from app import db, ontology_documents, ontology_versions, semantic_tools
+from app import db, graph, ontology_documents, ontology_versions, semantic_tools
 
 
 class OntologyVersionTests(unittest.TestCase):
@@ -92,6 +92,100 @@ class OntologyVersionTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "source"):
             ontology_versions.decide_candidate(self.conn, candidate["id"], "accept")
         self.assertIsNone(ontology_versions.get_active_version(self.conn, self.document_id))
+
+    def test_published_ontology_constrains_runtime_types_domains_and_cardinality(self):
+        document = {
+            "name": "Employment",
+            "entityTypes": [
+                {"id": "person", "name": "Person", "properties": []},
+                {"id": "company", "name": "Company", "properties": []},
+            ],
+            "relationships": [{
+                "id": "works_for",
+                "name": "works_for",
+                "from": "person",
+                "to": "company",
+                "cardinality": "one-to-one",
+            }],
+        }
+        saved = ontology_documents.update_document(self.conn, self.document_id, document)
+        candidate = ontology_versions.create_candidate(self.conn, saved["id"])
+        self.assertTrue(ontology_versions.evaluate_candidate(self.conn, candidate["id"])["passed"])
+        ontology_versions.decide_candidate(self.conn, candidate["id"], "accept")
+
+        person = graph.add_entity(self.conn, "Alice", "Person")
+        another_person = graph.add_entity(self.conn, "Bob", "Person")
+        company = graph.add_entity(self.conn, "Acme", "Company")
+        other_company = graph.add_entity(self.conn, "Elsewhere", "Company")
+
+        graph.add_fact(self.conn, person, "works_for", company, "2024-01-01")
+        with self.assertRaisesRegex(ValueError, "one-to-one"):
+            graph.add_fact(self.conn, another_person, "works_for", company, "2024-01-01")
+        with self.assertRaisesRegex(ValueError, "主体必须属于 Person"):
+            graph.add_fact(self.conn, company, "works_for", person, "2024-01-01")
+        with self.assertRaisesRegex(ValueError, "客体必须属于 Company"):
+            graph.add_fact(self.conn, person, "works_for", another_person, "2024-01-01")
+        graph.add_fact(self.conn, person, "unmodeled_relation", company, "2024-01-01")
+        graph.add_entity(self.conn, "Unknown", "UnknownType")
+
+        graph.add_fact(self.conn, another_person, "works_for", other_company, "2024-01-01")
+
+    def test_candidate_publication_does_not_claim_unrelated_legacy_graph(self):
+        graph.add_entity(self.conn, "Legacy record", "LegacyType")
+        candidate = ontology_versions.create_candidate(self.conn, self.document_id)
+        report = ontology_versions.evaluate_candidate(self.conn, candidate["id"])
+        self.assertTrue(report["passed"])
+        ontology_versions.decide_candidate(self.conn, candidate["id"], "accept")
+        self.assertGreater(graph.add_entity(self.conn, "Another legacy record", "LegacyType"), 0)
+
+    def test_candidate_revision_cannot_invalidate_used_types_or_relationships(self):
+        document = {
+            "name": "Employment",
+            "entityTypes": [
+                {"id": "person", "name": "Person", "properties": []},
+                {"id": "company", "name": "Company", "properties": []},
+            ],
+            "relationships": [{
+                "id": "works_for",
+                "name": "works_for",
+                "from": "person",
+                "to": "company",
+                "cardinality": "many-to-one",
+            }],
+        }
+        saved = ontology_documents.update_document(self.conn, self.document_id, document)
+        first = ontology_versions.create_candidate(self.conn, saved["id"])
+        self.assertTrue(ontology_versions.evaluate_candidate(self.conn, first["id"])["passed"])
+        ontology_versions.decide_candidate(self.conn, first["id"], "accept")
+
+        person_a = graph.add_entity(self.conn, "Alice", "Person")
+        person_b = graph.add_entity(self.conn, "Bob", "Person")
+        company = graph.add_entity(self.conn, "Acme", "Company")
+        graph.add_fact(self.conn, person_a, "works_for", company, "2024-01-01")
+        graph.add_fact(self.conn, person_b, "works_for", company, "2024-01-01")
+
+        changed = {
+            **document,
+            "relationships": [{**document["relationships"][0], "cardinality": "one-to-one"}],
+        }
+        ontology_documents.update_document(self.conn, self.document_id, changed)
+        candidate = ontology_versions.create_candidate(self.conn, self.document_id)
+        report = ontology_versions.evaluate_candidate(self.conn, candidate["id"])
+        self.assertFalse(report["passed"])
+        self.assertTrue(any("one-to-one" in error["message"] for error in report["validation_errors"]))
+        with self.assertRaises(ValueError):
+            ontology_versions.decide_candidate(self.conn, candidate["id"], "accept")
+
+        renamed = {
+            **changed,
+            "entityTypes": [{**document["entityTypes"][0], "name": "Human"}, document["entityTypes"][1]],
+            "relationships": [{**document["relationships"][0], "cardinality": "many-to-one"}],
+        }
+        ontology_documents.update_document(self.conn, self.document_id, renamed)
+        rename_candidate = ontology_versions.create_candidate(self.conn, self.document_id)
+        rename_report = ontology_versions.evaluate_candidate(self.conn, rename_candidate["id"])
+        self.assertFalse(rename_report["passed"])
+        self.assertTrue(any("used by" in error["message"] for error in rename_report["validation_errors"]))
 
     @staticmethod
     def document(term_name):

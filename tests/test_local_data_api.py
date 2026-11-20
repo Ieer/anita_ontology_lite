@@ -196,9 +196,22 @@ class LocalDataApiTests(unittest.TestCase):
     def test_remote_local_data_routes_require_admin_token(self):
         remote_client = TestClient(api.app, client=("203.0.113.10", 3456))
         denied = remote_client.get("/api/mounted")
-        self.assertEqual(denied.status_code, 403)
+        self.assertEqual(denied.status_code, 503)
         with patch.dict(os.environ, {"UTOPIA_LOCAL_ADMIN_TOKEN": "local-admin-secret"}):
-            allowed = remote_client.get("/api/mounted", headers={"x-utopia-local-token": "local-admin-secret"})
+            bootstrap = remote_client.post(
+                "/api/users",
+                json={"username": "remote-owner", "password": "secure bootstrap password"},
+                headers={"x-utopia-local-token": "local-admin-secret"},
+            )
+            self.assertEqual(bootstrap.status_code, 200, bootstrap.text)
+            login = remote_client.post(
+                "/api/users/auth",
+                json={"username": "remote-owner", "password": "secure bootstrap password"},
+            )
+            allowed = remote_client.get(
+                "/api/mounted",
+                headers={"Authorization": f"Bearer {login.json()['access_token']}"},
+            )
         self.assertEqual(allowed.status_code, 200, allowed.text)
 
 

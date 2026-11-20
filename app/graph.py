@@ -11,6 +11,10 @@ def list_entities(conn: sqlite3.Connection) -> list[sqlite3.Row]:
 
 
 def add_entity(conn: sqlite3.Connection, name: str, type_: str = "Thing") -> int:
+    from .ontology_documents import register_runtime_entity_type
+
+    type_ = type_.strip()
+    register_runtime_entity_type(conn, type_)
     cur = conn.execute("INSERT INTO entities(name, type) VALUES (?, ?)", (name, type_))
     conn.commit()
     return cur.lastrowid
@@ -25,6 +29,9 @@ def add_fact(
     valid_to: str | None = None,
     source: str | None = None,
 ) -> int:
+    from .ontology_documents import validate_runtime_fact
+
+    validate_runtime_fact(conn, predicate, subject_id, object_id, valid_from, valid_to)
     cur = conn.execute(
         "INSERT INTO facts(subject_id, predicate, object_id, valid_from, valid_to, source) "
         "VALUES (?, ?, ?, ?, ?, ?)",
@@ -42,7 +49,7 @@ def correct_fact(
 ) -> int:
     """双时态纠错：关闭旧事实并链接新事实，而非覆盖。
 
-    - 旧事实：status → 'superseded'，valid_to 设为当前时刻，superseded_by → 新 id
+    - 旧事实：status → 'superseded'，recorded_to 设为当前时刻，superseded_by → 新 id
     - 新事实：asserted_at = 当前时刻，source 记录「更正自 #旧id」
     这样图谱保留了「系统曾经相信过旧值」这条认知历史。
     """
@@ -51,6 +58,17 @@ def correct_fact(
         raise ValueError(f"事实 #{fact_id} 不存在或已失效")
 
     now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
+    from .ontology_documents import validate_runtime_fact
+
+    validate_runtime_fact(
+        conn,
+        old["predicate"],
+        old["subject_id"],
+        new_object_id,
+        old["valid_from"],
+        old["valid_to"],
+        exclude_fact_id=fact_id,
+    )
     cur = conn.execute(
         "INSERT INTO facts(subject_id, predicate, object_id, valid_from, valid_to, asserted_at, source) "
         "VALUES (?, ?, ?, ?, ?, ?, ?)",
@@ -58,7 +76,7 @@ def correct_fact(
             old["subject_id"],
             old["predicate"],
             new_object_id,
-            now,
+            old["valid_from"],
             old["valid_to"],
             now,
             f"correction of #{fact_id}" + (f": {note}" if note else ""),
@@ -66,7 +84,7 @@ def correct_fact(
     )
     new_id = cur.lastrowid
     conn.execute(
-        "UPDATE facts SET status = 'superseded', valid_to = ?, superseded_by = ? WHERE id = ?",
+        "UPDATE facts SET status = 'superseded', recorded_to = ?, superseded_by = ? WHERE id = ?",
         (now, new_id, fact_id),
     )
     conn.commit()
@@ -84,15 +102,27 @@ def active_facts(
     - believed_at：系统认知时间线 —— 系统在该时刻是否已记录
     二者独立，正是双时态与普通「单时间戳」的区别。
     """
-    q = "SELECT * FROM facts WHERE status = 'active'"
-    params: list[str] = []
+    if believed_at:
+        belief_time = _date_end(believed_at)
+        q = (
+            "SELECT * FROM facts WHERE julianday(asserted_at) <= julianday(?) "
+            "AND (recorded_to IS NULL OR julianday(recorded_to) > julianday(?))"
+        )
+        params: list[str] = [belief_time, belief_time]
+    else:
+        q = "SELECT * FROM facts WHERE status = 'active'"
+        params = []
     if as_of:
         q += " AND valid_from <= ? AND (valid_to IS NULL OR valid_to > ?)"
         params += [as_of, as_of]
-    if believed_at:
-        q += " AND asserted_at <= ?"
-        params.append(believed_at)
     return conn.execute(q, params).fetchall()
+
+
+def _date_end(value: str) -> str:
+    """Treat a date-only belief time as the end of that UTC calendar day."""
+    if len(value) == 10:
+        return f"{value}T23:59:59.999999"
+    return value
 
 
 def entity_facts(conn: sqlite3.Connection, entity_id: int, as_of: str | None = None) -> list[sqlite3.Row]:

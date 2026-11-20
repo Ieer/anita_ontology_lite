@@ -99,8 +99,8 @@ class SemanticToolsTests(unittest.TestCase):
         early = graph.add_entity(self.conn, "early", "Thing")
         late = graph.add_entity(self.conn, "late", "Thing")
         cursor = self.conn.execute(
-            "INSERT INTO facts(subject_id, predicate, object_id, valid_from, asserted_at, status) "
-            "VALUES (?, 'status', ?, '2020-01-01', '2020-01-01', 'superseded')",
+            "INSERT INTO facts(subject_id, predicate, object_id, valid_from, asserted_at, recorded_to, status) "
+            "VALUES (?, 'status', ?, '2020-01-01', '2020-01-01', '2022-01-01', 'superseded')",
             (subject, early),
         )
         old_fact_id = cursor.lastrowid

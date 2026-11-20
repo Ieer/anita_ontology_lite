@@ -42,6 +42,19 @@ def get_dim() -> int:
     return _dim
 
 
+def get_fingerprint() -> str:
+    """Identify the embedding configuration without storing credentials."""
+    get_dim()
+    parts = [_backend, str(_dim)]
+    if _backend == "openai":
+        parts.extend((os.environ.get("EMBEDDING_BASE_URL", ""), os.environ.get("EMBEDDING_MODEL", "")))
+    elif _backend == "sentence":
+        parts.append(os.environ.get("EMBEDDING_MODEL", "all-MiniLM-L6-v2"))
+    else:
+        parts.append("char-trigram-v1")
+    return hashlib.sha256("\0".join(parts).encode()).hexdigest()
+
+
 def embed(text: str) -> list[float]:
     global _dim
     if _dim is None:

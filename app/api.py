@@ -28,25 +28,90 @@ app = FastAPI(title="Utopia Lite", version="0.1.0")
 
 @app.middleware("http")
 async def protect_local_data_endpoints(request: Request, call_next):
-    """Keep mounted local files and Markdown private when the app is LAN-bound."""
+    """Require authenticated roles for API access outside the test client."""
     if request.method == "POST" and request.headers.get("content-length"):
         content_length = int(request.headers["content-length"])
         if request.url.path == "/api/mounted/upload" and content_length > local_data.max_upload_bytes() + 1024 * 1024:
             return Response(status_code=413, content="SQLite 上传请求超过大小上限。")
         if request.url.path.startswith("/api/local-markdown") and content_length > local_markdown.MAX_MARKDOWN_BYTES + 1024 * 1024:
             return Response(status_code=413, content="Markdown 请求超过大小上限。")
-    if request.url.path.startswith(("/api/mounted", "/api/local-markdown", "/api/ontology-suggestions")):
-        host = request.client.host if request.client else ""
-        try:
-            is_local = ipaddress.ip_address(host).is_loopback
-        except ValueError:
-            is_local = host == "testclient"
-        if not is_local:
-            expected = os.environ.get("UTOPIA_LOCAL_ADMIN_TOKEN", "")
-            supplied = request.headers.get("x-utopia-local-token", "")
-            if not expected or not hmac.compare_digest(supplied, expected):
-                return Response(status_code=403, content="本地数据接口仅限本机；远程访问需配置管理员令牌。")
+
+    if not request.url.path.startswith("/api") or request.url.path == "/api/users/auth":
+        return await call_next(request)
+
+    test_client = bool(request.client and request.client.host == "testclient")
+    local_request = _is_local_request(request)
+    token = _bearer_token(request)
+    conn = get_conn()
+    try:
+        user = rbac.session_user(conn, token) if token else None
+        request.state.user = user
+        if user and user["must_change_password"] and request.url.path != "/api/users/logout":
+            return Response(status_code=403, content="请先在工作台账号设置中修改初始密码。")
+
+        if request.url.path == "/api/users" and request.method == "POST":
+            if rbac.user_count(conn) == 0:
+                if local_request:
+                    request.state.bootstrap_allowed = True
+                else:
+                    expected = os.environ.get("UTOPIA_LOCAL_ADMIN_TOKEN", "")
+                    supplied = request.headers.get("x-utopia-local-token", "")
+                    if not expected or not hmac.compare_digest(supplied, expected):
+                        return Response(status_code=403, content="远程初始化 owner 需要管理员引导令牌。")
+                    request.state.bootstrap_allowed = True
+            elif not rbac.has_role(user, "admin"):
+                return Response(status_code=401 if user is None else 403, content="需要管理员身份。")
+        elif request.url.path == "/api/users":
+            if not rbac.has_role(user, "admin"):
+                return Response(status_code=401 if user is None else 403, content="需要管理员身份。")
+        elif test_client:
+            return await call_next(request)
+        else:
+            if rbac.user_count(conn) == 0:
+                return Response(status_code=503, content="请先创建初始 owner 用户。")
+            if user is None:
+                return Response(status_code=401, content="需要有效的 Bearer 令牌。")
+            required_role = _required_api_role(request.url.path, request.method)
+            if not rbac.has_role(user, required_role):
+                return Response(status_code=403, content=f"需要 {required_role} 或更高权限。")
+    finally:
+        conn.close()
     return await call_next(request)
+
+
+def _is_local_request(request: Request) -> bool:
+    if request.headers.get("x-forwarded-for"):
+        return False
+    host = request.client.host if request.client else ""
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return host == "testclient"
+
+
+def _bearer_token(request: Request) -> str:
+    authorization = request.headers.get("authorization", "")
+    scheme, separator, credentials = authorization.partition(" ")
+    return credentials.strip() if separator and scheme.casefold() == "bearer" else ""
+
+
+def _required_api_role(path: str, method: str) -> str:
+    if path == "/api/users/logout":
+        return "viewer"
+    if method in {"GET", "HEAD"}:
+        if path.startswith("/api/mounted/") and path.endswith(("/write", "/nl/write")):
+            return "admin"
+        return "viewer"
+    if (
+        path == "/api/ontology-suggestions/generate"
+        or path.startswith("/api/mounted")
+        or path in {"/api/resolution/merge"}
+        or path.startswith("/api/resolution/undo/")
+        or path.endswith("/decision")
+        or path.endswith("/activate")
+    ):
+        return "admin"
+    return "editor"
 
 
 # ---------- 请求模型 ----------
@@ -260,7 +325,10 @@ def api_entities() -> list[dict[str, Any]]:
 @app.post("/api/entities")
 def api_add_entity(body: EntityIn) -> dict[str, Any]:
     conn = get_conn()
-    eid = graph.add_entity(conn, body.name, body.type)
+    try:
+        eid = graph.add_entity(conn, body.name, body.type)
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
     return {"id": eid}
 
 
@@ -638,7 +706,9 @@ def api_add_type(body: TypeIn) -> dict[str, str]:
 
 @app.post("/api/ontology/subclass")
 def api_add_subclass(body: SubclassIn) -> dict[str, str]:
-    ontology.add_subclass(get_conn(), body.child, body.parent)
+    ok, message = ontology.add_subclass_checked(get_conn(), body.child, body.parent)
+    if not ok:
+        raise HTTPException(status_code=400, detail=message)
     return {"child": body.child, "parent": body.parent}
 
 
@@ -685,7 +755,10 @@ def api_add_alias(entity_id: int, body: AliasIn) -> dict[str, Any]:
 
 @app.post("/api/resolution/merge")
 def api_merge(body: MergeIn) -> dict[str, Any]:
-    return resolution.merge_entities(get_conn(), body.keep_id, body.merge_id, body.method)
+    try:
+        return resolution.merge_entities(get_conn(), body.keep_id, body.merge_id, body.method)
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
 
 
 @app.post("/api/resolution/undo/{merge_id}")
@@ -699,12 +772,29 @@ def api_undo(merge_id: int) -> dict[str, Any]:
 # ---------- 多用户 RBAC ----------
 
 @app.post("/api/users")
-def api_create_user(body: UserIn) -> dict[str, Any]:
+def api_create_user(body: UserIn, request: Request) -> dict[str, Any]:
+    conn = get_conn()
     try:
-        rbac.create_user(get_conn(), body.username, body.password, body.role)
+        if rbac.user_count(conn) == 0:
+            if not getattr(request.state, "bootstrap_allowed", False):
+                raise HTTPException(status_code=403, detail="仅允许本机或管理员引导令牌创建初始 owner。")
+            rbac.create_initial_owner(conn, body.username, body.password)
+            return {"username": body.username.strip(), "role": "owner"}
+        creator = getattr(request.state, "user", None)
+        if not rbac.has_role(creator, "admin"):
+            raise HTTPException(status_code=403, detail="需要管理员身份。")
+        if body.role == "owner" and creator["role"] != "owner":
+            raise HTTPException(status_code=403, detail="只有 owner 可以创建另一个 owner。")
+        rbac.create_user(conn, body.username, body.password, body.role)
+    except PermissionError as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
+    except sqlite3.IntegrityError as error:
+        raise HTTPException(status_code=409, detail="用户名已存在。") from error
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
-    return {"username": body.username, "role": body.role}
+    finally:
+        conn.close()
+    return {"username": body.username.strip(), "role": body.role}
 
 
 @app.get("/api/users")
@@ -714,10 +804,32 @@ def api_list_users() -> list[dict[str, Any]]:
 
 @app.post("/api/users/auth")
 def api_auth(body: AuthIn) -> dict[str, Any]:
-    u = rbac.authenticate(get_conn(), body.username, body.password)
-    if not u:
-        raise HTTPException(status_code=401, detail="用户名或密码错误")
-    return {"id": u["id"], "username": u["username"], "role": u["role"]}
+    conn = get_conn()
+    try:
+        user = rbac.login(conn, body.username, body.password)
+        if not user:
+            raise HTTPException(status_code=401, detail="用户名或密码错误")
+        session = rbac.issue_session(conn, int(user["id"]))
+        return {
+            "id": user["id"], "username": user["username"], "role": user["role"],
+            "must_change_password": bool(user["must_change_password"]), **session,
+        }
+    except rbac.LoginThrottled as error:
+        raise HTTPException(status_code=429, detail=str(error)) from error
+    finally:
+        conn.close()
+
+
+@app.post("/api/users/logout")
+def api_logout(request: Request) -> dict[str, bool]:
+    token = _bearer_token(request)
+    if not token:
+        raise HTTPException(status_code=401, detail="需要有效的 Bearer 令牌。")
+    conn = get_conn()
+    try:
+        return {"revoked": rbac.revoke_session(conn, token)}
+    finally:
+        conn.close()
 
 
 # ---------- Ontology2SQL（教学版） ----------

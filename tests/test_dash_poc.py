@@ -1,12 +1,15 @@
 import base64
 import json
+import shutil
+import subprocess
 import tempfile
 import unittest
+from datetime import date
 from pathlib import Path
 from unittest.mock import patch
 
 import dash_app
-from app import db, graph, local_markdown, ontology_documents, ontology_sharing
+from app import db, graph, local_markdown, ontology_documents, ontology_sharing, rbac
 from seed import main as seed_demo
 from ui.templates import COMMERCE_TEMPLATE
 
@@ -19,6 +22,14 @@ class DashPocCallbackTests(unittest.TestCase):
         self.db_patcher.start()
         seed_demo()
         self.client = dash_app.app.server.test_client()
+        conn = db.init_db()
+        rbac.create_initial_owner(conn, "test-owner", "test workspace password")
+        user = conn.execute("SELECT id FROM users WHERE username='test-owner'").fetchone()
+        token = rbac.issue_session(conn, user["id"])["access_token"]
+        conn.close()
+        with self.client.session_transaction() as session:
+            session["access_token"] = token
+        self.client.environ_base["HTTP_ORIGIN"] = "http://localhost"
 
     def tearDown(self):
         self.db_patcher.stop()
@@ -72,6 +83,28 @@ class DashPocCallbackTests(unittest.TestCase):
             self.assertIn(section, str(layout))
         self.assertEqual(dash_app.switch_workflow("instance-section"), [True, False, True, True, True, True])
         self.assertIn("workflow-mode", str(layout))
+
+    def test_default_graph_date_shows_facts_valid_today(self):
+        self.assertEqual(dash_app.DEFAULT_AS_OF, date.today().isoformat())
+        conn = db.init_db()
+        subject_id = graph.add_entity(conn, "Current archive source")
+        object_id = graph.add_entity(conn, "Current archive target")
+        fact_id = graph.add_fact(
+            conn,
+            subject_id,
+            "references",
+            object_id,
+            dash_app.DEFAULT_AS_OF,
+        )
+        conn.close()
+
+        elements = dash_app.build_elements(dash_app.DEFAULT_AS_OF)
+        visible_fact_ids = {
+            element["data"]["fact_id"]
+            for element in elements
+            if "fact_id" in element["data"]
+        }
+        self.assertIn(fact_id, visible_fact_ids)
 
     def test_secondary_pages_share_branded_shell(self):
         for path, shell_class in (
@@ -252,6 +285,11 @@ class DashPocCallbackTests(unittest.TestCase):
             environ_overrides={"REMOTE_ADDR": "203.0.113.10"},
         )
         self.assertEqual(route_response.status_code, 403)
+        page_response = dash_app.app.server.test_client().get(
+            "/",
+            environ_overrides={"REMOTE_ADDR": "203.0.113.10"},
+        )
+        self.assertEqual(page_response.status_code, 403)
 
     def test_designer_structured_modeling_groups(self):
         layout = str(dash_app.render_route("/designer"))
@@ -456,6 +494,13 @@ class DashPocCallbackTests(unittest.TestCase):
         route = self.invoke("route-content.children", {("route-location", "pathname"): "/"}, {}, "route-location.pathname")
         self.assertIn("studio-workspace", json.dumps(route))
         self.assertIn('"id": "studio-workspace"', json.dumps(route))
+        self.assertIn("graph-preview-toggle", json.dumps(route))
+        self.assertIn("graph-preview-active", json.dumps(route))
+        self.assertIn("graph-preview-resize", json.dumps(route))
+        self.assertIn("graph-preview-active.data", dash_app.app.callback_map)
+        self.assertIn("graph-preview-resize.data", dash_app.app.callback_map)
+        self.assertEqual(dash_app.render_graph_preview(True)[0], "app-shell studio-shell graph-preview-active")
+        self.assertEqual(dash_app.render_graph_preview(False)[-1], "false")
         for component_id in ("graph-render-mode", "graph-2d-view", "graph-3d-view", "graph-3d-layout-mode", "graph-3d-event", "graph-selection", "graph-render-error", "graph-legend"):
             self.assertIn(component_id, json.dumps(route))
         self.assertIn("layout-grid.svg", json.dumps(route))
@@ -532,7 +577,7 @@ class DashPocCallbackTests(unittest.TestCase):
         self.assertEqual(dash_app.switch_graph_renderer("2d")[4], "导出完整图谱 PNG")
         self.assertEqual(dash_app.graph_layout("circle")["name"], "circle")
         self.assertEqual(dash_app.graph_layout("invalid")["name"], "cose")
-        self.assertEqual(dash_app.download_graph(1)["action"], "download")
+        self.assertIn("graph.generateImage", dash_app.app.callback_map)
         metrics = dash_app.graph_metrics(elements)
         self.assertEqual(int(metrics[0].children[0].children), sum("entity_id" in element["data"] for element in elements))
 
@@ -574,6 +619,54 @@ class DashPocCallbackTests(unittest.TestCase):
         self.assertIn("theme-mode.data", dash_app.app.callback_map)
         self.assertIn("theme-applied.data", dash_app.app.callback_map)
         self.assertIn("theme-graph-synced.data", dash_app.app.callback_map)
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is required for the 3D theme regression test")
+    def test_graph_3d_theme_sync_does_not_loop(self):
+        theme_script = next(
+            script for script in dash_app.app._inline_scripts if "__utopiaThemeObserver" in script
+        )
+        result = subprocess.run(
+            [shutil.which("node"), str(Path(__file__).with_name("graph3d_theme_check.js"))],
+            input=theme_script,
+            text=True,
+            capture_output=True,
+            timeout=10,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is required for the 2D label regression test")
+    def test_graph_2d_labels_avoid_collisions_and_clipping(self):
+        result = subprocess.run(
+            [shutil.which("node"), str(Path(__file__).with_name("graph2d_labels_check.js"))],
+            text=True, capture_output=True, timeout=10,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_graph_2d_search_selection_clear_and_filtered_degree(self):
+        elements = dash_app.build_elements()
+        node = next(element["data"] for element in elements if "entity_id" in element["data"])
+        inputs = {("graph", "elements"): elements, ("graph-2d-event", "data"): {"kind": "node", "id": node["id"]}}
+        selected = self.invoke("graph-selection.data", inputs, {("graph-selection", "data"): None}, "graph-2d-event.data")
+        self.assertEqual(selected["graph-selection"]["data"], {"kind": "node", "id": node["id"]})
+        inputs[("graph-2d-event", "data")] = {"kind": "clear"}
+        cleared = self.invoke("graph-selection.data", inputs, {("graph-selection", "data"): selected["graph-selection"]["data"]}, "graph-2d-event.data")
+        self.assertIsNone(cleared["graph-selection"]["data"])
+        inputs[("graph-2d-event", "data")] = {"kind": "node", "id": "missing"}
+        missing = self.invoke("graph-selection.data", inputs, {("graph-selection", "data"): None}, "graph-2d-event.data")
+        self.assertIsNone(missing["graph-selection"]["data"])
+        for element in elements:
+            data = element["data"]
+            if "entity_id" not in data:
+                continue
+            neighbors = {
+                edge["data"]["target"] if edge["data"]["source"] == data["id"] else edge["data"]["source"]
+                for edge in elements
+                if "source" in edge["data"] and data["id"] in (edge["data"]["source"], edge["data"]["target"])
+            }
+            self.assertEqual(data["degree"], len(neighbors))
+            self.assertLessEqual(len(data["display_name"]), 24)
+        filtered = dash_app.build_elements(predicates=["not-present"])
+        self.assertTrue(all(element["data"]["degree"] == 0 for element in filtered))
 
     def test_ontology_workflow_graph_preview_controls(self):
         layout = str(dash_app.render_route("/"))

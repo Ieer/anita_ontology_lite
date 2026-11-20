@@ -36,6 +36,8 @@ html[data-theme="dark"] .dash-dropdown-content .dash-dropdown-search-container {
 }
 html[data-theme="dark"] .dash-dropdown-content .dash-dropdown-search { color: var(--theme-text); }
 html[data-theme="dark"] .dash-dropdown-content .dash-dropdown-search::placeholder { color: var(--theme-faint); }
+html[data-theme="dark"] .dash-dropdown-content .dash-dropdown-action-button { color: var(--theme-text); }
+html[data-theme="dark"] .dash-dropdown-content .dash-dropdown-action-button:hover { background: #39414c; }
 html[data-theme="dark"] .dash-dropdown-content .dash-dropdown-option { color: var(--theme-text); }
 html[data-theme="dark"] .dash-dropdown-content .dash-dropdown-option:is(:hover, :focus-visible) { background: #39414c; }
 html[data-theme="dark"] .dash-dropdown-content .dash-dropdown-option[aria-selected="true"] { background: #3a3038; color: #f1a6b8; }
@@ -160,12 +162,21 @@ html[data-theme="dark"] .studio-shell .Select-option { background-color: var(--t
 html[data-theme="dark"] .studio-shell .field-control::placeholder { color: var(--theme-faint); }
 html[data-theme="dark"] .studio-shell .graph-canvas,
 html[data-theme="dark"] .graph-3d-canvas { background-color: #1a2027; background-image: radial-gradient(#37414d 0.75px, transparent 0.75px); }
+html[data-theme="dark"] :is(.graph-2d-canvas, .graph-3d-canvas) {
+  --space-panel: #162a40ed;
+  --space-border: #34506a;
+  --space-text: #deedf8;
+  --space-muted: #94aec5;
+  background: radial-gradient(ellipse at 45% 42%, #1c3850 0%, #101e30 60%, #0a1422 100%);
+}
+html[data-theme="dark"] :is(.graph-explorer-toggles, .graph-3d-toggles) button[aria-pressed="true"] { color: #74dfc7; background: #173f43; border-color: #307c75; }
 html[data-theme="dark"] .graph-legend { border-color: #47515d; background: #242a32f2; color: #e7ebef; box-shadow: 0 3px 12px #00000040; }
 html[data-theme="dark"] .graph-legend[open] summary,
 html[data-theme="dark"] .studio-selection { border-color: var(--theme-border); }
 html[data-theme="dark"] .graph-legend .legend-row { color: #c5cdd5; }
 html[data-theme="dark"] .studio-metrics span,
 html[data-theme="dark"] .studio-selection span { color: var(--theme-muted); }
+html[data-theme="dark"] .studio-operation-status { border-top: 1px solid #39594d; background: #20352f; color: #b7ebd0; }
 html[data-theme="dark"] .studio-segments,
 html[data-theme="dark"] .studio-render-modes [aria-selected="true"] .studio-render-option { background: var(--theme-panel-raised); }
 html[data-theme="dark"] .studio-tab:has(input:checked),

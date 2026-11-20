@@ -69,6 +69,24 @@ class OntologyDocumentTests(unittest.TestCase):
         self.assertTrue(any("Duplicate entity type ID" in error["message"] for error in errors))
         self.assertTrue(any("must reference an entity type" in error["message"] for error in errors))
 
+    def test_validate_rejects_duplicate_runtime_names(self):
+        document = {
+            **VALID_DOCUMENT,
+            "entityTypes": [
+                *VALID_DOCUMENT["entityTypes"],
+                {"id": "another-product", "name": "product", "properties": []},
+            ],
+            "relationships": [
+                *VALID_DOCUMENT["relationships"],
+                {**VALID_DOCUMENT["relationships"][0], "id": "another-relation"},
+            ],
+        }
+
+        errors = ontology_documents.validate_document(document)
+
+        self.assertTrue(any("Duplicate entity type name" in error["message"] for error in errors))
+        self.assertTrue(any("Duplicate relationship name" in error["message"] for error in errors))
+
     def test_document_crud_tracks_version_and_keeps_full_json(self):
         created = ontology_documents.create_document(self.conn, VALID_DOCUMENT)
         self.assertEqual(created["version"], 1)
