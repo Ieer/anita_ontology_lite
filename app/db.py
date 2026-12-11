@@ -15,10 +15,10 @@ DB_PATH = os.environ.get("UTOPIA_LITE_DB", DEFAULT_DB)
 _SCHEMA_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "schema.sql")
 
 
-def init_db(path: str | None = None) -> sqlite3.Connection:
+def init_db(path: str | None = None, *, check_same_thread: bool = True) -> sqlite3.Connection:
     """打开连接，加载 sqlite-vec 扩展并建表（幂等）。"""
     target = path or DB_PATH
-    conn = sqlite3.connect(target)
+    conn = sqlite3.connect(target, check_same_thread=check_same_thread)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA foreign_keys=ON")
@@ -51,6 +51,10 @@ def _migrate(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE facts ADD COLUMN derived_from TEXT")
     if "retracted_because" not in cols:
         conn.execute("ALTER TABLE facts ADD COLUMN retracted_because TEXT")
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_facts_pending_recorded_to ON facts(id) "
+        "WHERE status!='active' AND recorded_to IS NULL"
+    )
     ecols = {row[1] for row in conn.execute("PRAGMA table_info(entities)")}
     if "merged_into" not in ecols:
         conn.execute("ALTER TABLE entities ADD COLUMN merged_into INTEGER REFERENCES entities(id)")
@@ -61,6 +65,9 @@ def _migrate(conn: sqlite3.Connection) -> None:
     if "key_col" not in mapping_cols:
         conn.execute("ALTER TABLE table_mappings ADD COLUMN key_col TEXT NOT NULL DEFAULT ''")
     conn.execute("UPDATE table_mappings SET key_col=name_col WHERE key_col='' ")
+    compensation_cols = {row[1] for row in conn.execute("PRAGMA table_info(mcp_mapping_compensations)")}
+    if "after_revision" not in compensation_cols:
+        conn.execute("ALTER TABLE mcp_mapping_compensations ADD COLUMN after_revision INTEGER NOT NULL DEFAULT 0")
     doc_cols = {row[1] for row in conn.execute("PRAGMA table_info(ontology_documents)")}
     if doc_cols and "rdf_source_xml" not in doc_cols:
         conn.execute("ALTER TABLE ontology_documents ADD COLUMN rdf_source_xml TEXT")
@@ -115,7 +122,7 @@ def _ensure_vectors(conn: sqlite3.Connection, dim: int) -> None:
         )
         chunks = conn.execute(
             "SELECT id, content FROM chunks WHERE vector_indexed=1 ORDER BY id"
-        ).fetchall()
+        )
         for chunk in chunks:
             conn.execute(
                 "INSERT INTO chunk_vectors(rowid, embedding) VALUES (?, ?)",

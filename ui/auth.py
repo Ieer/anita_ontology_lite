@@ -142,9 +142,18 @@ def register_auth(server: Flask) -> None:
                         _establish_session(conn, user["id"])
                         return redirect("/account" if user["must_change_password"] else next_path, code=303)
         return render_template(
-            "auth.html", mode="login", csrf_token=_csrf_token(), error=error,
+            "auth.html", csrf_token=_csrf_token(), error=error,
             username=username, next_path=next_path, initialized=initialized,
             updated=request.args.get("updated") == "1",
+        ), status
+
+    def render_account(username, error="", status=200, issued=None):
+        must_change = bool(g.user["must_change_password"])
+        with closing(db.init_db()) as conn:
+            viewers = [] if must_change else rbac.list_ontology_hub_viewers(conn)
+        return render_template(
+            "account.html", csrf_token=_csrf_token(), error=error,
+            username=username, must_change=must_change, mcp_viewers=viewers, mcp_issued=issued,
         ), status
 
     @auth.route("/account", methods=["GET", "POST"])
@@ -172,10 +181,40 @@ def register_auth(server: Flask) -> None:
                     else:
                         session.clear()
                         return redirect("/login?updated=1", code=303)
-        return render_template(
-            "auth.html", mode="account", csrf_token=_csrf_token(), error=error,
-            username=username, must_change=bool(g.user["must_change_password"]),
-        ), status
+        return render_account(username, error, status)
+
+    @auth.post("/account/mcp-tokens")
+    def manage_mcp_tokens():
+        _check_csrf()
+        action = request.form.get("action")
+        if action not in {"create", "issue", "renew", "revoke"}:
+            abort(400)
+        with closing(db.init_db()) as conn:
+            try:
+                if action == "create":
+                    viewer_name = request.form.get("viewer_name", "").strip()
+                    if not viewer_name or len(viewer_name) > 80:
+                        raise ValueError("Agent 名称必须为 1 至 80 个字符。")
+                    with conn:
+                        rbac.create_user(conn, viewer_name, secrets.token_urlsafe(32), "viewer", commit=False)
+                        user_id = conn.execute("SELECT id FROM users WHERE username=?", (viewer_name,)).fetchone()["id"]
+                        issued = rbac.issue_ontology_hub_token(conn, user_id)
+                else:
+                    user_id = request.form.get("user_id", type=int)
+                    if user_id is None:
+                        abort(400)
+                    if action == "renew":
+                        rbac.renew_ontology_hub_token(conn, user_id)
+                        return redirect(url_for("auth.account_page", _anchor="mcp-tokens"), code=303)
+                    if action == "revoke":
+                        rbac.revoke_ontology_hub_token(conn, user_id)
+                        return redirect(url_for("auth.account_page", _anchor="mcp-tokens"), code=303)
+                    issued = rbac.issue_ontology_hub_token(conn, user_id)
+            except ValueError as exc:
+                return render_account(g.user["username"], str(exc), 400)
+            except sqlite3.IntegrityError:
+                return render_account(g.user["username"], "Agent 名称已存在。", 409)
+        return render_account(g.user["username"], issued=issued)
 
     @auth.post("/logout")
     def logout():

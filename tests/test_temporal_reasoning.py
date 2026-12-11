@@ -75,6 +75,26 @@ class TemporalReasoningTests(unittest.TestCase):
         ).fetchone()
         self.assertEqual((derived["valid_from"], derived["valid_to"]), ("2021-01-01", "2022-01-01"))
 
+    def test_migration_backfills_only_missing_recorded_times(self):
+        a = graph.add_entity(self.conn, "A")
+        b = graph.add_entity(self.conn, "B")
+        self.conn.execute(
+            "INSERT INTO facts(subject_id,predicate,object_id,valid_from,status,recorded_to) "
+            "VALUES (?, 'p', ?, '2020-01-01', 'retracted', NULL)", (a, b)
+        )
+        self.conn.execute(
+            "INSERT INTO facts(subject_id,predicate,object_id,valid_from,status,recorded_to) "
+            "VALUES (?, 'p', ?, '2020-01-01', 'retracted', '2022-01-01')", (a, b)
+        )
+        self.conn.commit()
+        reopened = db.init_db(str(Path(self.temp_dir.name) / "temporal.db"))
+        try:
+            rows = reopened.execute("SELECT recorded_to FROM facts ORDER BY id").fetchall()
+            self.assertIsNotNone(rows[0]["recorded_to"])
+            self.assertEqual(rows[1]["recorded_to"], "2022-01-01")
+        finally:
+            reopened.close()
+
 
 if __name__ == "__main__":
     unittest.main()

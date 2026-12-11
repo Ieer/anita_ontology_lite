@@ -10,6 +10,7 @@ import sqlite3
 import tempfile
 import time
 import uuid
+from contextlib import closing
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
@@ -68,7 +69,7 @@ def validate_sqlite_file(path: Path) -> None:
     if path.stat().st_size > max_upload_bytes():
         raise ValueError("SQLite 文件超过本地数据源大小上限。")
     try:
-        with open_sqlite_readonly(path) as connection:
+        with closing(open_sqlite_readonly(path)) as connection:
             result = connection.execute("PRAGMA quick_check(1)").fetchone()
             if not result or result[0] != "ok":
                 raise ValueError("SQLite 文件完整性检查失败。")
@@ -128,7 +129,7 @@ def open_sqlite_readonly(path: Path) -> sqlite3.Connection:
 
 
 def sqlite_schema(path: Path) -> list[dict[str, Any]]:
-    with open_sqlite_readonly(path) as connection:
+    with closing(open_sqlite_readonly(path)) as connection:
         tables = connection.execute(
             "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name"
         ).fetchall()

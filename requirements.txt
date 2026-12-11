@@ -6,5 +6,7 @@ sqlite-vec>=0.1.6
 pandas>=2.0
 requests>=2.31
 python-multipart>=0.0.9
-mcp<2
+mcp>=2.3,<3
+httpx2>=2.10
+exceptiongroup>=1.2; python_version < "3.11"
 rdflib>=7.0

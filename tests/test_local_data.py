@@ -42,6 +42,24 @@ class LocalSQLiteSourceTests(unittest.TestCase):
         connection.close()
         return path
 
+    def test_validation_and_schema_inspection_close_read_connections(self):
+        source = self.make_source()
+        connections = []
+        original = local_data.open_sqlite_readonly
+
+        def track(path):
+            connection = original(path)
+            connections.append(connection)
+            return connection
+
+        with patch.object(local_data, "open_sqlite_readonly", side_effect=track):
+            local_data.validate_sqlite_file(source)
+            self.assertEqual(local_data.sqlite_schema(source)[0]["name"], "employees")
+        self.assertEqual(len(connections), 2)
+        for connection in connections:
+            with self.assertRaisesRegex(sqlite3.ProgrammingError, "closed database"):
+                connection.execute("SELECT 1")
+
     def test_paths_upload_and_read_only_queries(self):
         source = self.make_source()
         self.assertEqual(local_data.resolve_sqlite_path(str(source)), source.resolve())

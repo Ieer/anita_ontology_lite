@@ -118,14 +118,20 @@ def hybrid_search(conn: sqlite3.Connection, query: str, k: int = 5) -> list[dict
         return []
 
     # 4) 回填分块正文 + 来源文档标题
+    selected = fused[:k]
+    if not selected:
+        return []
+    placeholders = ",".join("?" for _ in selected)
+    rows = conn.execute(
+        "SELECT c.id, c.content, d.title, d.id AS doc_id "
+        "FROM chunks c JOIN documents d ON c.document_id = d.id "
+        f"WHERE c.id IN ({placeholders})",
+        [chunk_id for chunk_id, _ in selected],
+    ).fetchall()
+    by_id = {row["id"]: row for row in rows}
     results = []
-    for chunk_id, score in fused[:k]:
-        row = conn.execute(
-            "SELECT c.id, c.content, d.title, d.id AS doc_id "
-            "FROM chunks c JOIN documents d ON c.document_id = d.id "
-            "WHERE c.id = ?",
-            (chunk_id,),
-        ).fetchone()
+    for chunk_id, score in selected:
+        row = by_id.get(chunk_id)
         if row:
             results.append(
                 {

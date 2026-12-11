@@ -62,6 +62,8 @@ def add_reference(
     source_id: str,
     locator: str = "",
     label: str = "",
+    *,
+    commit: bool = True,
 ) -> dict[str, Any]:
     semantic_object_id = _required_text(semantic_object_id, "semantic_object_id", 300)
     source_type = _required_text(source_type, "source_type", 32)
@@ -79,7 +81,8 @@ def add_reference(
         "VALUES (?, ?, ?, ?, ?, ?, ?)",
         (reference_id, semantic_object_id, source_type, source_id, locator, label, digest),
     )
-    conn.commit()
+    if commit:
+        conn.commit()
     return get_reference(conn, reference_id)  # type: ignore[return-value]
 
 

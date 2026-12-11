@@ -15,7 +15,9 @@ import os
 import re
 import sqlite3
 import json
+import uuid
 from datetime import date
+from pathlib import Path
 
 from . import db as dbmod, graph, llm, local_data, ontology_documents
 
@@ -27,6 +29,8 @@ def mount_db(
     source_kind: str = "path",
     source_filename: str = "",
     trusted_seed: bool = False,
+    *,
+    commit: bool = True,
 ) -> None:
     if not name or len(name) > 80:
         raise ValueError("挂载名不能为空且不能超过 80 个字符。")
@@ -47,7 +51,8 @@ def mount_db(
         "VALUES (?, ?, ?, ?)",
         (name, source_kind, source_filename or resolved.name, source_hash),
     )
-    conn.commit()
+    if commit:
+        conn.commit()
 
 
 def list_mounted(conn: sqlite3.Connection) -> list[dict]:
@@ -68,11 +73,14 @@ def map_table(
     entity_type: str,
     name_col: str,
     key_col: str = "",
+    *,
+    commit: bool = True,
 ) -> None:
     _mount, path = _mounted_source(conn, mount_name)
-    available = {column["name"] for table_info in local_data.sqlite_schema(path) if table_info["name"] == table for column in table_info["columns"]}
-    if table not in {item["name"] for item in local_data.sqlite_schema(path)}:
+    schema = {item["name"]: item["columns"] for item in local_data.sqlite_schema(path)}
+    if table not in schema:
         raise ValueError(f"数据表不存在：{table}")
+    available = {column["name"] for column in schema[table]}
     if name_col not in available or (key_col and key_col not in available):
         raise ValueError("名称列或源键列不存在于所选数据表。")
     key_col = key_col or name_col
@@ -81,7 +89,8 @@ def map_table(
         "VALUES (?, ?, ?, ?, ?)",
         (mount_name, table, entity_type, name_col, key_col),
     )
-    conn.commit()
+    if commit:
+        conn.commit()
 
 
 def list_mappings(conn: sqlite3.Connection) -> list[dict]:
@@ -98,6 +107,8 @@ def map_column(
     target_type: str = "",
     predicate: str = "",
     attr_name: str = "",
+    *,
+    commit: bool = True,
 ) -> None:
     """声明列级映射，两种模式：
     - 关系模式：target_type + predicate —— 列值变成 target_type 实体，主实体通过 predicate 连到它。
@@ -119,7 +130,8 @@ def map_column(
         "VALUES (?, ?, ?, ?, ?, ?)",
         (mount_name, table, column, target_type, predicate, attr_name),
     )
-    conn.commit()
+    if commit:
+        conn.commit()
 
 
 def list_column_mappings(conn: sqlite3.Connection) -> list[dict]:
@@ -147,7 +159,7 @@ def _find_or_create_entity(conn: sqlite3.Connection, name: str, type_: str) -> t
     return graph.add_entity(conn, name, type_), True
 
 
-def _mounted_source(conn: sqlite3.Connection, mount_name: str) -> tuple[sqlite3.Row, object]:
+def _mounted_source(conn: sqlite3.Connection, mount_name: str) -> tuple[sqlite3.Row, Path]:
     row = conn.execute(
         "SELECT m.path, COALESCE(s.source_kind, 'path') AS source_kind "
         "FROM mounted_dbs m LEFT JOIN mounted_source_metadata s ON s.mount_name=m.name WHERE m.name=?",
@@ -161,7 +173,7 @@ def _mounted_source(conn: sqlite3.Connection, mount_name: str) -> tuple[sqlite3.
     return row, path
 
 
-def mounted_source_path(conn: sqlite3.Connection, mount_name: str):
+def mounted_source_path(conn: sqlite3.Connection, mount_name: str) -> Path:
     return _mounted_source(conn, mount_name)[1]
 
 
@@ -269,9 +281,17 @@ def preview_materialization(conn: sqlite3.Connection, mount_name: str) -> dict:
     }
 
 
-def materialize_mappings(conn: sqlite3.Connection, mount_name: str) -> dict:
+def materialize_mappings(
+    conn: sqlite3.Connection, mount_name: str, *, commit: bool = True,
+    expected_source_sha256: str | None = None, expected_mapping_sha256: str | None = None,
+) -> dict:
     """Materialize one confirmed, immutable snapshot; identical snapshots are idempotent."""
     preview = preview_materialization(conn, mount_name)
+    if (
+        (expected_source_sha256 is not None and preview["source_sha256"] != expected_source_sha256)
+        or (expected_mapping_sha256 is not None and preview["mapping_sha256"] != expected_mapping_sha256)
+    ):
+        raise ValueError("数据源或映射已变化，请重新预览。")
     if not preview["ok"]:
         raise ValueError("无法物化：" + "；".join(preview["errors"]))
     if preview["already_materialized"]:
@@ -366,7 +386,8 @@ def materialize_mappings(conn: sqlite3.Connection, mount_name: str) -> dict:
             (json.dumps(stats, ensure_ascii=False), batch_id),
         )
         conn.execute("RELEASE SAVEPOINT materialize_local_snapshot")
-        conn.commit()
+        if commit:
+            conn.commit()
         return {**stats, "batch_id": batch_id, "already_materialized": False}
     except Exception:
         conn.execute("ROLLBACK TO SAVEPOINT materialize_local_snapshot")
@@ -383,16 +404,15 @@ def query_mounted(conn: sqlite3.Connection, mount_name: str, sql: str) -> list[d
 
 def write_mounted(conn: sqlite3.Connection, mount_name: str, sql: str) -> int:
     """对挂载库执行写操作（INSERT/UPDATE/DELETE/DDL），返回受影响行数。"""
-    row = conn.execute("SELECT path FROM mounted_dbs WHERE name=?", (mount_name,)).fetchone()
-    if not row:
-        raise ValueError(f"未挂载数据库：{mount_name}")
-    mconn = sqlite3.connect(row["path"])  # 读写模式
-    try:
-        cur = mconn.execute(sql)
-        mconn.commit()
-        return cur.rowcount
-    finally:
-        mconn.close()
+    from .mcp_mounts import _execute_external
+
+    _, path = _mounted_source(conn, mount_name)
+    main_path = conn.execute("PRAGMA database_list").fetchone()[2]
+    if main_path and os.path.samefile(path, main_path):
+        raise ValueError("The main database cannot be used as a mounted write target")
+    key = uuid.uuid4().hex
+    affected, _ = _execute_external(path, "legacy-api", 0, key, key, sql)
+    return affected
 
 
 def schema_of(conn: sqlite3.Connection, mount_name: str) -> dict[str, list[str]]:

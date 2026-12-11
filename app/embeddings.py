@@ -21,6 +21,7 @@ import hashlib
 import math
 import os
 import re
+import sys
 
 HASH_DIM = 64
 
@@ -74,22 +75,22 @@ def _init() -> None:
         base = os.environ.get("EMBEDDING_BASE_URL")
         model = os.environ.get("EMBEDDING_MODEL")
         if not base or not model:
-            print("[embeddings] openai 后端缺 EMBEDDING_BASE_URL / EMBEDDING_MODEL，回退到 hash")
+            print("[embeddings] openai 后端缺 EMBEDDING_BASE_URL / EMBEDDING_MODEL，回退到 hash", file=sys.stderr)
             _backend, _dim = "hash", HASH_DIM
             return
         try:
             _dim = len(_embed_openai("probe"))
         except Exception as e:  # noqa: BLE001
-            print(f"[embeddings] openai 探测失败：{e}，回退到 hash")
+            print(f"[embeddings] openai 探测失败：{e}，回退到 hash", file=sys.stderr)
             _backend, _dim = "hash", HASH_DIM
     elif _backend == "sentence":
         try:
             _dim = _load_st().get_sentence_embedding_dimension()
         except ImportError:
-            print("[embeddings] 未安装 sentence-transformers，回退到 hash")
+            print("[embeddings] 未安装 sentence-transformers，回退到 hash", file=sys.stderr)
             _backend, _dim = "hash", HASH_DIM
         except Exception as e:  # noqa: BLE001
-            print(f"[embeddings] sentence 模型加载失败：{e}，回退到 hash")
+            print(f"[embeddings] sentence 模型加载失败：{e}，回退到 hash", file=sys.stderr)
             _backend, _dim = "hash", HASH_DIM
     else:
         _backend, _dim = "hash", HASH_DIM

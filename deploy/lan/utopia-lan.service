@@ -1,0 +1,18 @@
+[Unit]
+Description=Utopia Lite LAN HTTPS gateway
+After=utopia-lite.service
+Wants=utopia-lite.service
+
+[Service]
+EnvironmentFile=%h/.config/utopia-lan/backend.env
+EnvironmentFile=%h/.config/utopia-lan/proxy.env
+Environment=XDG_DATA_HOME=%h/.local/share/utopia-lan
+Environment=XDG_CONFIG_HOME=%h/.config/utopia-lan
+ExecStart=%h/.local/bin/utopia-caddy run --config %h/.config/utopia-lan/Caddyfile --adapter caddyfile
+Restart=on-failure
+RestartSec=5
+UMask=0077
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target

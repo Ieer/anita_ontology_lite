@@ -333,6 +333,8 @@ def create_document(
     document: dict[str, Any],
     rdf_source_xml: str | None = None,
     rdf_source_document: dict[str, Any] | None = None,
+    *,
+    commit: bool = True,
 ) -> dict[str, Any]:
     document_id = uuid.uuid4().hex
     name = str(document.get("name", "Untitled ontology")).strip() or "Untitled ontology"
@@ -348,7 +350,8 @@ def create_document(
             source_snapshot,
         ),
     )
-    conn.commit()
+    if commit:
+        conn.commit()
     return get_document(conn, document_id)  # type: ignore[return-value]
 
 
@@ -387,6 +390,8 @@ def update_document(
     document: dict[str, Any],
     rdf_source_xml: str | None = None,
     rdf_source_document: dict[str, Any] | None = None,
+    *,
+    commit: bool = True,
 ) -> dict[str, Any] | None:
     name = str(document.get("name", "Untitled ontology")).strip() or "Untitled ontology"
     if rdf_source_xml is None:
@@ -414,7 +419,8 @@ def update_document(
             document_id,
         ),
     )
-    conn.commit()
+    if commit:
+        conn.commit()
     if cursor.rowcount == 0:
         return None
     return get_document(conn, document_id)

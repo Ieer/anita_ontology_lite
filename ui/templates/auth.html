@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark">
-  <title>{{ '登录' if mode == 'login' else '账号设置' }} · Utopia Lite</title>
+  <title>登录 · Utopia Lite</title>
   <link rel="icon" href="/assets/icons/box-3d.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/assets/auth.css">
   <script src="/assets/auth-form.js" defer></script>
@@ -12,7 +12,7 @@
 <body class="auth-page">
   <div class="auth-shell">
     <header class="auth-header">
-      <a class="auth-brand" href="{{ '/login' if mode == 'login' else '/' }}" aria-label="Utopia Lite 首页">
+      <a class="auth-brand" href="/login" aria-label="Utopia Lite 首页">
         <span class="auth-mark">U<span></span></span>
         <span>Utopia <strong>Lite</strong><small>知识工程工作台</small></span>
       </a>
@@ -64,52 +64,31 @@
         </div>
       </section>
       <section class="auth-card" aria-labelledby="auth-title">
-        <div class="auth-card-kicker"><svg class="auth-lock" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 4 6v6c0 5 8 9 8 9s8-4 8-9V6Z"/><path d="m8 12 3 3 5-6"/></svg> {{ 'WORKSPACE ACCESS' if mode == 'login' else 'ACCOUNT & SECURITY' }}</div>
-        <h2 id="auth-title">{{ '欢迎回来' if mode == 'login' else '账号设置' }}</h2>
-        <p class="auth-card-intro">{{ '登录，继续你的知识探索。' if mode == 'login' else '管理登录身份，让工作空间始终由你掌控。' }}</p>
+        <div class="auth-card-kicker"><svg class="auth-lock" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 4 6v6c0 5 8 9 8 9s8-4 8-9V6Z"/><path d="m8 12 3 3 5-6"/></svg> WORKSPACE ACCESS</div>
+        <h2 id="auth-title">欢迎回来</h2>
+        <p class="auth-card-intro">登录，继续你的知识探索。</p>
         {% if error %}<div class="auth-notice auth-error" role="alert">{{ error }}</div>{% endif %}
         {% if updated %}<div class="auth-notice auth-success" role="status">账号已更新，所有旧会话已退出。请使用新凭据登录。</div>{% endif %}
-        {% if must_change %}<div class="auth-notice" role="status">首次登录请先修改初始密码，再进入工作台。</div>{% endif %}
-        <form class="auth-form" method="post" action="{{ '/login' if mode == 'login' else '/account' }}">
+        <form class="auth-form" method="post" action="/login">
           <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-          {% if mode == 'login' %}<input type="hidden" name="next" value="{{ next_path }}">{% endif %}
+          <input type="hidden" name="next" value="{{ next_path }}">
           <label for="username">用户名</label>
           <div class="auth-input-wrap">
             <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="3.5"/><path d="M5 21v-2a7 7 0 0 1 14 0v2"/></svg>
             <input id="username" name="username" value="{{ username }}" placeholder="输入用户名" autocomplete="username" maxlength="80" required autofocus spellcheck="false">
           </div>
-          <label for="password">{{ '密码' if mode == 'login' else '当前密码' }}</label>
+          <label for="password">密码</label>
           <div class="auth-input-wrap">
             <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3M12 14v3"/></svg>
-            <input id="password" name="{{ 'password' if mode == 'login' else 'current_password' }}" type="password" placeholder="{{ '输入密码' if mode == 'login' else '验证当前密码' }}" autocomplete="current-password" required>
+            <input id="password" name="password" type="password" placeholder="输入密码" autocomplete="current-password" required>
             <button type="button" class="auth-reveal" data-password-toggle="password" aria-label="显示密码" aria-pressed="false">显示</button>
           </div>
-          {% if mode == 'account' %}
-          <label for="new-password">新密码 <small>{{ '必填' if must_change else '仅修改用户名时可留空' }}</small></label>
-          <div class="auth-input-wrap auth-input-plain">
-            <input id="new-password" name="new_password" type="password" placeholder="至少 12 个字符，建议使用长口令" autocomplete="new-password" minlength="12" aria-describedby="password-help" {% if must_change %}required{% endif %}>
-            <button type="button" class="auth-reveal" data-password-toggle="new-password" aria-label="显示新密码" aria-pressed="false">显示</button>
-          </div>
-          <label for="confirm-password">确认新密码</label>
-          <div class="auth-input-wrap auth-input-plain">
-            <input id="confirm-password" name="confirm_password" type="password" placeholder="再次输入新密码" autocomplete="new-password" minlength="12" {% if must_change %}required{% endif %}>
-          </div>
-          <p id="password-help" class="auth-help">保存后，所有设备上的旧会话将失效，需要重新登录。</p>
-          {% else %}
           <div class="auth-form-meta"><span>管理员访问</span><span>会话有效期 12 小时</span></div>
-          {% endif %}
-          <button class="auth-submit" type="submit" {% if mode == 'login' and not initialized %}disabled{% endif %}>
-            {{ '进入工作台' if mode == 'login' else '保存修改并重新登录' }} <span aria-hidden="true">↗</span>
+          <button class="auth-submit" type="submit" {% if not initialized %}disabled{% endif %}>
+            进入工作台 <span aria-hidden="true">↗</span>
           </button>
         </form>
-        {% if mode == 'account' %}
-        <div class="auth-account-actions">
-          {% if not must_change %}<a href="/">返回工作台</a>{% else %}<span>完成设置即可进入</span>{% endif %}
-          <form method="post" action="/logout"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button type="submit">退出登录</button></form>
-        </div>
-        {% else %}
         <p class="auth-card-note">仅限授权用户访问。忘记密码请联系部署管理员。</p>
-        {% endif %}
         <div class="auth-card-footer"><span></span> 你的知识资产，在你的掌控之中</div>
       </section>
     </main>

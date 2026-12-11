@@ -18,33 +18,33 @@ import re
 from . import search
 
 
-def ingest_text(conn, title: str, content: str) -> int:
-    return search.index_document(conn, title, content)
+def ingest_text(conn, title: str, content: str, *, commit: bool = True) -> int:
+    return search.index_document(conn, title, content, commit=commit)
 
 
-def ingest_markdown(conn, title: str, content: str) -> int:
-    return search.index_document(conn, title, markdown_to_text(content))
+def ingest_markdown(conn, title: str, content: str, *, commit: bool = True) -> int:
+    return search.index_document(conn, title, markdown_to_text(content), commit=commit)
 
 
 def markdown_to_text(content: str) -> str:
     return _strip_markdown(content)
 
 
-def ingest_html(conn, title: str, content: str) -> int:
+def ingest_html(conn, title: str, content: str, *, commit: bool = True) -> int:
     text = re.sub(r"<[^>]+>", " ", content)
     text = re.sub(r"\s+", " ", text)
-    return search.index_document(conn, title, text)
+    return search.index_document(conn, title, text, commit=commit)
 
 
-def ingest_csv(conn, title: str, content: str) -> int:
+def ingest_csv(conn, title: str, content: str, *, commit: bool = True) -> int:
     rows = list(csv.DictReader(io.StringIO(content)))
     lines = [", ".join(f"{k}={v}" for k, v in row.items()) for row in rows]
-    return search.index_document(conn, title, "\n".join(lines))
+    return search.index_document(conn, title, "\n".join(lines), commit=commit)
 
 
-def ingest_json(conn, title: str, content: str) -> int:
+def ingest_json(conn, title: str, content: str, *, commit: bool = True) -> int:
     data = json.loads(content)
-    return search.index_document(conn, title, "\n".join(_flatten(data)))
+    return search.index_document(conn, title, "\n".join(_flatten(data)), commit=commit)
 
 
 def ingest_file(conn, filename: str, content_bytes: bytes) -> int:

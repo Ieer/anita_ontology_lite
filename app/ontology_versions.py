@@ -14,6 +14,8 @@ def create_candidate(
     conn: sqlite3.Connection,
     document_id: str,
     parent_version_id: str | None = None,
+    *,
+    commit: bool = True,
 ) -> dict[str, Any]:
     document = ontology_documents.get_document(conn, document_id)
     if document is None:
@@ -36,7 +38,8 @@ def create_candidate(
         "VALUES (?, ?, ?, ?, ?)",
         (version_id, document_id, parent_version_id, document["version"], json.dumps(document["document"], ensure_ascii=False, separators=(",", ":"))),
     )
-    conn.commit()
+    if commit:
+        conn.commit()
     return get_version(conn, version_id)  # type: ignore[return-value]
 
 
@@ -64,7 +67,7 @@ def get_active_version(conn: sqlite3.Connection, document_id: str) -> dict[str, 
     return _deserialize(row) if row else None
 
 
-def evaluate_candidate(conn: sqlite3.Connection, version_id: str) -> dict[str, Any]:
+def evaluate_candidate(conn: sqlite3.Connection, version_id: str, *, commit: bool = True) -> dict[str, Any]:
     candidate = get_version(conn, version_id)
     if candidate is None:
         raise ValueError("Candidate version does not exist")
@@ -104,7 +107,8 @@ def evaluate_candidate(conn: sqlite3.Connection, version_id: str) -> dict[str, A
         "UPDATE ontology_versions SET evaluation_json=?, evaluated_at=datetime('now') WHERE id=?",
         (json.dumps(report, ensure_ascii=False), version_id),
     )
-    conn.commit()
+    if commit:
+        conn.commit()
     return report
 
 
@@ -113,6 +117,8 @@ def decide_candidate(
     version_id: str,
     decision: str,
     reason: str = "",
+    *,
+    commit: bool = True,
 ) -> dict[str, Any]:
     if decision not in {"accept", "reject"}:
         raise ValueError("decision must be accept or reject")
@@ -162,7 +168,8 @@ def decide_candidate(
             "UPDATE ontology_versions SET status='rejected', decision_reason=?, decided_at=datetime('now') WHERE id=?",
             (reason.strip(), version_id),
         )
-    conn.commit()
+    if commit:
+        conn.commit()
     return get_version(conn, version_id)  # type: ignore[return-value]
 
 
@@ -170,6 +177,8 @@ def activate_accepted_version(
     conn: sqlite3.Connection,
     document_id: str,
     version_id: str,
+    *,
+    commit: bool = True,
 ) -> dict[str, Any]:
     version = get_version(conn, version_id)
     if version is None or version["document_id"] != document_id or version["status"] != "accepted":
@@ -181,7 +190,8 @@ def activate_accepted_version(
         "ON CONFLICT(document_id) DO UPDATE SET version_id=excluded.version_id, published_at=datetime('now')",
         (document_id, version_id),
     )
-    conn.commit()
+    if commit:
+        conn.commit()
     return get_active_version(conn, document_id)  # type: ignore[return-value]
 
 

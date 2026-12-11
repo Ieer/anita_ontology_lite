@@ -49,6 +49,88 @@ class DashAuthTests(unittest.TestCase):
         data.update(overrides)
         return self.client.post("/account", data=data)
 
+    def test_account_layout_is_separate_from_login(self):
+        login = self.client.get("/login").get_data(as_text=True)
+        self.assertIn('class="auth-story"', login)
+        self.assertNotIn('id="mcp-tokens"', login)
+
+        self.assertEqual(self.login().location, "/account")
+        first_login = self.client.get("/account").get_data(as_text=True)
+        self.assertIn('class="account-page"', first_login)
+        self.assertIn("首次登录请先修改初始密码", first_login)
+        self.assertNotIn('class="auth-story"', first_login)
+        self.assertNotIn('id="mcp-tokens"', first_login)
+
+        self.assertEqual(self.change().status_code, 303)
+        self.login(username="administrator", password="a new private passphrase")
+        account = self.client.get("/account").get_data(as_text=True)
+        self.assertIn('class="account-page"', account)
+        self.assertIn('id="mcp-tokens"', account)
+        self.assertIn("返回工作台", account)
+        self.assertNotIn('class="auth-story"', account)
+        self.assertNotIn('action="/login"', account)
+
+    def test_manage_mcp_tokens(self):
+        path = "/account/mcp-tokens"
+        form = {"action": "create", "viewer_name": "ontology-agent"}
+        self.assertEqual(self.client.post(path, data=form).status_code, 401)
+        self.login()
+        self.assertEqual(self.client.post(path, data=form).status_code, 428)
+        self.assertEqual(self.change().status_code, 303)
+        self.login(username="administrator", password="a new private passphrase")
+        self.assertEqual(self.client.post(path, data=form).status_code, 400)
+        form["csrf_token"] = self.csrf(self.client, "/account")
+        self.assertEqual(self.client.post(path, data=form, headers={"Origin": "https://elsewhere.invalid"}).status_code, 403)
+
+        def revealed(response):
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.headers["Cache-Control"], "no-store")
+            match = re.search(r'id="mcp-token-value"[^>]+value="([^"]+)"', response.get_data(as_text=True))
+            self.assertIsNotNone(match)
+            return match.group(1)
+
+        token = revealed(self.client.post(path, data=form))
+        page = self.client.get("/account").get_data(as_text=True)
+        self.assertNotIn(token, page)
+        self.assertIn("ontology-agent", page)
+        with closing(db.init_db()) as conn:
+            viewer = rbac.ontology_hub_token_user(conn, token)
+            self.assertEqual(viewer["role"], "viewer")
+            self.assertIsNone(rbac.session_user(conn, token))
+            admin_id = conn.execute("SELECT id FROM users WHERE role='owner'").fetchone()["id"]
+        change = {"csrf_token": self.csrf(self.client, "/account"), "user_id": viewer["id"]}
+        self.assertEqual(self.client.post(path, data={**change, "action": "issue", "user_id": admin_id}).status_code, 400)
+        self.assertIn('value="renew"', page)
+        renew = {**change, "action": "renew"}
+        self.assertEqual(self.client.post(path, data={"action": "renew", "user_id": viewer["id"]}).status_code, 400)
+        self.assertEqual(self.client.post(path, data=renew, headers={"Origin": "https://elsewhere.invalid"}).status_code, 403)
+        with closing(db.init_db()) as conn, conn:
+            conn.execute(
+                "UPDATE ontology_hub_tokens SET expires_at=strftime('%Y-%m-%dT%H:%M:%S+00:00', 'now', '+1 hour') WHERE user_id=?",
+                (viewer["id"],),
+            )
+            before = rbac.list_ontology_hub_viewers(conn)[0]
+        renewed = self.client.post(path, data=renew, follow_redirects=True)
+        self.assertEqual(renewed.history[0].status_code, 303)
+        self.assertNotIn(token, renewed.get_data(as_text=True))
+        with closing(db.init_db()) as conn, conn:
+            after = rbac.list_ontology_hub_viewers(conn)[0]
+            self.assertEqual(after["issued_at"], before["issued_at"])
+            self.assertGreater(after["expires_at"], before["expires_at"])
+            self.assertEqual(rbac.ontology_hub_token_user(conn, token)["id"], viewer["id"])
+            conn.execute("UPDATE ontology_hub_tokens SET expires_at='2000-01-01T00:00:00+00:00' WHERE user_id=?", (viewer["id"],))
+        expired = self.client.post(path, data=renew)
+        self.assertEqual(expired.status_code, 400)
+        self.assertNotIn('value="renew"', expired.get_data(as_text=True))
+        replacement = revealed(self.client.post(path, data={**change, "action": "issue"}))
+        with closing(db.init_db()) as conn:
+            self.assertIsNone(rbac.ontology_hub_token_user(conn, token))
+            self.assertIsNotNone(rbac.ontology_hub_token_user(conn, replacement))
+        self.assertEqual(self.client.post(path, data={**change, "action": "revoke"}).status_code, 303)
+        self.assertEqual(self.client.post(path, data=renew).status_code, 400)
+        with closing(db.init_db()) as conn:
+            self.assertIsNone(rbac.ontology_hub_token_user(conn, replacement))
+
     def test_anonymous_pages_and_dash_data_require_login(self):
         for path in ("/", "/designer", "/data", "/account", "/share/snapshot"):
             self.assertTrue(self.client.get(path).location.startswith("/login"), path)

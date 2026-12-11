@@ -30,17 +30,25 @@ def detect(
     object_id: int,
     valid_from: str,
     valid_to: str | None = None,
+    *,
+    limit: int | None = None,
 ) -> list[sqlite3.Row]:
     """检测冲突：返回与新事实矛盾的 active 断言事实列表（不改动数据）。"""
     end = valid_to or "9999-12-31"  # 开放区间用远未来哨兵
-    return conn.execute(
+    query = (
         "SELECT * FROM facts "
         "WHERE status='active' AND derived=0 "
         "  AND subject_id=? AND predicate=? AND object_id<>? "
         "  AND valid_from <= ? AND (valid_to IS NULL OR valid_to > ?) "
-        "ORDER BY id",
-        (subject_id, predicate, object_id, end, valid_from),
-    ).fetchall()
+        "ORDER BY id"
+    )
+    params: list[str | int] = [subject_id, predicate, object_id, end, valid_from]
+    if limit is not None:
+        if limit < 1:
+            raise ValueError("limit must be positive")
+        query += " LIMIT ?"
+        params.append(limit)
+    return conn.execute(query, params).fetchall()
 
 
 def resolve(
@@ -48,6 +56,8 @@ def resolve(
     new_fact: dict,
     resolution: str,
     note: str = "",
+    *,
+    commit: bool = True,
 ) -> dict:
     """按 resolution 处置冲突，返回摘要。
 
@@ -81,7 +91,8 @@ def resolve(
     if resolution == "reject":
         for c in conflicts:
             _record(conn, new_fact["subject_id"], new_fact["predicate"], c["id"], None, "reject", note)
-        conn.commit()
+        if commit:
+            conn.commit()
         return {"resolution": "reject", "new_fact_id": None, "conflicts": [c["id"] for c in conflicts]}
 
     # close / keep 都要写入新事实
@@ -99,7 +110,8 @@ def resolve(
         for c in conflicts:
             _record(conn, new_fact["subject_id"], new_fact["predicate"], c["id"], new_id, "keep", note)
 
-    conn.commit()
+    if commit:
+        conn.commit()
     return {"resolution": resolution, "new_fact_id": new_id, "conflicts": [c["id"] for c in conflicts]}
 
 

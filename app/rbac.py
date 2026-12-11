@@ -19,7 +19,9 @@ class LoginThrottled(ValueError):
     pass
 
 
-def create_user(conn: sqlite3.Connection, username: str, password: str, role: str = "viewer") -> None:
+def create_user(
+    conn: sqlite3.Connection, username: str, password: str, role: str = "viewer", *, commit: bool = True,
+) -> None:
     username = username.strip()
     if not username:
         raise ValueError("用户名不能为空")
@@ -31,7 +33,8 @@ def create_user(conn: sqlite3.Connection, username: str, password: str, role: st
         "INSERT INTO users(username, password_hash, role) VALUES (?, ?, ?)",
         (username, _hash(password), role),
     )
-    conn.commit()
+    if commit:
+        conn.commit()
 
 
 def create_initial_owner(
@@ -156,6 +159,70 @@ def session_user(conn: sqlite3.Connection, token: str) -> dict | None:
     return dict(row) if row else None
 
 
+def issue_ontology_hub_token(conn: sqlite3.Connection, user_id: int) -> dict[str, str]:
+    token = secrets.token_urlsafe(32)
+    now = datetime.now(timezone.utc)
+    expires_at = (now + timedelta(hours=SESSION_HOURS)).isoformat(timespec="seconds")
+    with conn:
+        cursor = conn.execute(
+            "INSERT INTO ontology_hub_tokens(user_id, token_hash, issued_at, expires_at) "
+            "SELECT id, ?, ?, ? FROM users WHERE id=? AND role='viewer' AND must_change_password=0 "
+            "ON CONFLICT(user_id) DO UPDATE SET token_hash=excluded.token_hash, "
+            "issued_at=excluded.issued_at, expires_at=excluded.expires_at, revoked_at=NULL",
+            (_token_hash(token), now.isoformat(timespec="seconds"), expires_at, user_id),
+        )
+        if cursor.rowcount != 1:
+            raise ValueError("只有有效的 viewer 账号可以签发只读 MCP 令牌。")
+    return {"access_token": token, "expires_at": expires_at}
+
+
+def ontology_hub_token_user(conn: sqlite3.Connection, token: str) -> dict | None:
+    now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    row = conn.execute(
+        "SELECT u.id, u.username, u.role, u.must_change_password FROM ontology_hub_tokens t "
+        "JOIN users u ON u.id=t.user_id WHERE t.token_hash=? AND t.revoked_at IS NULL "
+        "AND t.expires_at>? AND u.role='viewer' AND u.must_change_password=0",
+        (_token_hash(token), now),
+    ).fetchone()
+    return dict(row) if row else None
+
+
+def renew_ontology_hub_token(conn: sqlite3.Connection, user_id: int) -> None:
+    with conn:
+        cursor = conn.execute(
+            "UPDATE ontology_hub_tokens SET expires_at=strftime('%Y-%m-%dT%H:%M:%S+00:00', 'now', ?) "
+            "WHERE user_id=? AND revoked_at IS NULL "
+            "AND expires_at>strftime('%Y-%m-%dT%H:%M:%S+00:00', 'now') "
+            "AND EXISTS (SELECT 1 FROM users WHERE id=ontology_hub_tokens.user_id "
+            "AND role='viewer' AND must_change_password=0)",
+            (f"+{SESSION_HOURS} hours", user_id),
+        )
+        if cursor.rowcount != 1:
+            raise ValueError("只有仍有效的只读 MCP 令牌可以续期。")
+
+
+def revoke_ontology_hub_token(conn: sqlite3.Connection, user_id: int) -> bool:
+    now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    with conn:
+        cursor = conn.execute(
+            "UPDATE ontology_hub_tokens SET revoked_at=? WHERE user_id=? AND revoked_at IS NULL",
+            (now, user_id),
+        )
+    return cursor.rowcount == 1
+
+
+def list_ontology_hub_viewers(conn: sqlite3.Connection) -> list[sqlite3.Row]:
+    now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    return conn.execute(
+        "SELECT u.id, u.username, t.issued_at, t.expires_at, "
+        "CASE WHEN t.issued_at IS NULL THEN 'none' WHEN t.revoked_at IS NOT NULL THEN 'revoked' "
+        "WHEN t.expires_at<=? THEN 'expired' ELSE 'active' END AS status "
+        "FROM users u LEFT JOIN ontology_hub_tokens t ON t.user_id=u.id "
+        "WHERE u.role='viewer' AND u.must_change_password=0 ORDER BY u.username",
+        (now,),
+    ).fetchall()
+
+
 def revoke_session(conn: sqlite3.Connection, token: str) -> bool:
     now = datetime.now(timezone.utc).isoformat(timespec="seconds")
     cursor = conn.execute(
@@ -204,6 +271,10 @@ def _verify(password: str, stored: str) -> bool:
         return hmac.compare_digest(legacy, digest)
     except (ValueError, TypeError):
         return False
+
+
+def password_matches(password: str, stored_hash: str) -> bool:
+    return _verify(password, stored_hash)
 
 
 def _token_hash(token: str) -> str:

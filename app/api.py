@@ -6,6 +6,7 @@ import hmac
 import ipaddress
 import os
 import sqlite3
+from contextvars import ContextVar
 from typing import Any
 
 import json as _json
@@ -13,17 +14,44 @@ import json as _json
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 from . import db as dbmod
 from . import conflict, evidence, graph, ingest, llm, local_data, local_markdown, ontology, ontology_documents, ontology_rdf, ontology_suggestions, ontology_versions, ontosql, rbac, reason, resolution, search, trajectory
 
 
+_request_connections: ContextVar[list[sqlite3.Connection] | None] = ContextVar("api_connections", default=None)
+
+
 def get_conn():
     """每个请求一个新连接（WAL 支持并发读，教学场景足够）。"""
-    return dbmod.init_db()
+    connections = _request_connections.get()
+    conn = dbmod.init_db(check_same_thread=connections is None)
+    if connections is not None:
+        connections.append(conn)
+    return conn
+
+
+class CloseRequestConnections:
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        connections: list[sqlite3.Connection] = []
+        token = _request_connections.set(connections)
+        try:
+            await self.app(scope, receive, send)
+        finally:
+            _request_connections.reset(token)
+            for conn in connections:
+                conn.close()
 
 
 app = FastAPI(title="Utopia Lite", version="0.1.0")
+app.add_middleware(CloseRequestConnections)
 
 
 @app.middleware("http")
@@ -931,7 +959,10 @@ def api_materialize(body: MaterializeIn) -> dict[str, Any]:
         preview = ontosql.preview_materialization(get_conn(), body.mount_name)
         if body.source_sha256 != preview["source_sha256"] or body.mapping_sha256 != preview["mapping_sha256"]:
             raise HTTPException(status_code=409, detail="数据源或映射已变化，请重新预览。")
-        return ontosql.materialize_mappings(get_conn(), body.mount_name)
+        return ontosql.materialize_mappings(
+            get_conn(), body.mount_name,
+            expected_source_sha256=body.source_sha256, expected_mapping_sha256=body.mapping_sha256,
+        )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
 
@@ -965,7 +996,7 @@ def api_write(body: WriteIn) -> dict[str, Any]:
         raise HTTPException(status_code=403, detail="挂载数据源默认只读；当前配置未启用写入。")
     try:
         return {"affected": ontosql.write_mounted(get_conn(), body.mount_name, body.sql)}
-    except ValueError as e:
+    except (ValueError, sqlite3.Error) as e:
         raise HTTPException(status_code=400, detail=str(e))
 
 

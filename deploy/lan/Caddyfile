@@ -1,0 +1,51 @@
+{
+	admin off
+	auto_https disable_redirects
+	skip_install_trust
+}
+
+(dash_proxy_headers) {
+	header_up -Authorization
+	header_up X-Utopia-Local-Token {$UTOPIA_LOCAL_ADMIN_TOKEN}
+	header_up X-Forwarded-For {remote_host}
+	header_up X-Forwarded-Proto https
+}
+
+https://{$UTOPIA_LAN_IP}:18443 {
+	bind {$UTOPIA_LAN_IP}
+	tls internal
+
+	route {
+		@outside not remote_ip {$UTOPIA_LAN_CIDR}
+		respond @outside 403
+		@backend_api path /api /api/* /mcp /mcp/* /sse /sse/*
+		respond @backend_api 404
+		@dash_read method GET HEAD
+		reverse_proxy @dash_read 127.0.0.1:18050 {
+			lb_try_duration 5s
+			lb_try_interval 250ms
+			lb_retry_match {
+				method GET HEAD
+			}
+			import dash_proxy_headers
+		}
+		reverse_proxy 127.0.0.1:18050 {
+			import dash_proxy_headers
+		}
+	}
+}
+
+http://{$UTOPIA_LAN_IP}:18444 {
+	bind {$UTOPIA_LAN_IP}
+
+	route {
+		@outside not remote_ip {$UTOPIA_LAN_CIDR}
+		respond @outside 403
+		@mcp path /mcp
+		reverse_proxy @mcp 127.0.0.1:18062 {
+			header_up Host {upstream_hostport}
+			header_up -X-Utopia-Local-Token
+		}
+		respond 404
+	}
+}

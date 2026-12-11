@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import sqlite3
+from collections import deque
 from datetime import datetime, timezone
 
 # 本体公理（轻量版）：每个谓词的规则标志
@@ -138,7 +139,7 @@ def _now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
 
 
-def retract_derived(conn: sqlite3.Connection, fact_id: int, reason: str = "") -> int:
+def retract_derived(conn: sqlite3.Connection, fact_id: int, reason: str = "", *, commit: bool = True) -> int:
     """级联撤销：撤回所有（直接或间接）依赖 fact_id 的推导事实。
 
     前提事实被纠错/失效后，任何 derived_from 里包含它的推导事实都不再成立；
@@ -159,10 +160,10 @@ def retract_derived(conn: sqlite3.Connection, fact_id: int, reason: str = "") ->
     # 2) BFS 级联传播
     retracted = 0
     now = _now()
-    queue = [fact_id]
+    queue = deque([fact_id])
     seen: set[int] = set()
     while queue:
-        pid = queue.pop(0)
+        pid = queue.popleft()
         for child in children.get(pid, []):
             if child in seen:
                 continue
@@ -173,7 +174,8 @@ def retract_derived(conn: sqlite3.Connection, fact_id: int, reason: str = "") ->
             )
             retracted += 1
             queue.append(child)
-    conn.commit()
+    if commit:
+        conn.commit()
     return retracted
 
 

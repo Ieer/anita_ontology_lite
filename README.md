@@ -34,7 +34,7 @@ utopia-lite/
 ├── seed.py           # 演示数据
 ├── dash_app.py       # Dash 多页 POC：实例图工作台 + 本体目录/设计器/学习/分享
 ├── ui/               # Dash 页面与回调
-├── mcp_server.py     # MCP 服务器（只读工具，供外部 Agent 接入）
+├── mcp_server.py     # MCP 服务器（查询和受控写入，供外部 Agent 接入）
 ├── run.sh            # 一键启动
 └── requirements.txt
 ```
@@ -93,6 +93,7 @@ Markdown 本体说明存放在 `UTOPIA_DATA_ROOT/markdown/`，可关联本体 JS
 - `/login` 提供独立登录页面；未登录不能读取 Dash 布局、页面数据或执行回调，本机访问同样需要登录。工作台包含管理功能，因此仅允许 `admin` / `owner` 角色进入；只读/编辑角色仍按既有 API 权限访问。分享页也纳入登录保护。
 - 使用上述初始化命令创建首个管理员，密码只保存为加盐 scrypt 哈希。初始密码至少 8 字符，首次登录必须改为至少 12 字符的新密码；普通用户创建仍要求 12 字符。可通过部署环境 `UTOPIA_INITIAL_ADMIN_PASSWORD` 非交互提供初始密码，执行后移除该变量；源码不内置默认密码。已存在账号不会被初始化命令或服务重启覆盖。
 - 顶部“账号设置”进入 `/account`，可修改自己的用户名和密码（仅修改用户名可留空新密码），需验证当前密码。保存后所有浏览器/API 旧会话失效，必须重新登录；也可在此退出登录。忘记密码需由部署管理员处理，没有匿名重置入口。
+- 完成首次改密后，管理员可在“账号设置 → MCP 只读令牌”创建专用 Viewer，或为现有 Viewer 签发、轮换和撤销令牌。每个 Viewer 同时只有一个专用令牌，有效期 12 小时；轮换立即使旧令牌失效。明文仅在签发响应中显示，数据库只保存哈希。将它设为 OpenClaw 的 `ONTOLOGY_HUB_TOKEN`，不要写入技能或日志。专用令牌只用于 Ontology Hub 只读 MCP，不能登录 Dash 或调用普通 API 或完整 MCP。它可以查询整个所连知识库，不提供目录级隔离。已有的 Viewer API 会话仍兼容只读 MCP，需通过原 API 撤销；UI 仅管理专用令牌。
 - 浏览器使用 `HttpOnly`、`SameSite=Lax` Cookie，不将密码或会话令牌放入 localStorage。会话最长 12 小时；表单验证 CSRF，Dash 写回调要求同源 JSON 请求。浏览器和 API 共享登录失败计数，同一用户名 15 分钟内达到 5 次失败后暂时拒绝登录。
 - 建议通过服务环境设置随机且至少 32 字符的 `UTOPIA_SESSION_SECRET`（不要提交到仓库）；未配置时每次启动生成临时签名密钥，重启 UI 后需重新登录，但账号和密码不会重置。多进程部署须使用相同签名密钥。通过 HTTPS 部署时设置 `UTOPIA_COOKIE_SECURE=1`，可信代理需向 WSGI 正确传递原始协议和 Host，保留浏览器 Origin。
 - 既有数据库用户自动迁移，保留原账号、密码和角色。升级后重启 Dash 和 API，使两端同时启用首次改密限制与登录次数限制。带初始密码的账号只能先登录并改密，不能通过 API 绕过。
@@ -117,23 +118,101 @@ Markdown 本体说明存放在 `UTOPIA_DATA_ROOT/markdown/`，可关联本体 JS
 
 本地数据目录设置：`UTOPIA_DATA_ROOT`（默认 `~/.local/share/utopia-lite`，源码目录外）、`UTOPIA_SQLITE_ROOT`（上传副本目录）、`UTOPIA_SQLITE_ALLOWED_ROOTS`（额外允许挂载目录，按系统路径分隔符分隔）、`UTOPIA_MARKDOWN_ROOT`（Markdown 源目录，默认 `$UTOPIA_DATA_ROOT/markdown`）、`UTOPIA_LOCAL_UPLOAD_MAX_BYTES`（默认 256 MiB）、`UTOPIA_LOCAL_QUERY_MAX_BYTES`（默认 5 MiB）、`UTOPIA_MATERIALIZE_MAX_ROWS`（默认 10000）。挂载路径必须在允许根目录内；挂载库写入和 NL 写入默认关闭，需显式设置 `UTOPIA_ENABLE_MOUNT_WRITES=1` 才启用。
 
+### 长期局域网访问
+
+本机部署使用 [Caddy 网关](deploy/lan/Caddyfile) 和 [用户级 systemd 服务](deploy/lan/utopia-lan.service)。Dash 管理入口保持 HTTPS：`https://192.168.1.3:18443`；Ontology Hub 只读 MCP 使用独立的纯 HTTP 入口：`http://192.168.1.3:18444/mcp`（免除跨平台 MCP 客户端的私有 CA 导入与 Windows 证书吊销检查限制，仅限可信内网使用）。两个入口都仅接受网关看到的来源地址属于 `192.168.1.0/24` 的请求。Dash、API 和 MCP 后端仅监听回环；网关不发布 API 或常规 MCP。路由器上建议为主机保留此 DHCP 地址，不要配置公网端口转发。
+
+1. 访问 Dash（`:18443`）的浏览器所在设备，通过可信渠道取得服务器的公开根证书 `~/.local/share/utopia-lan/caddy/pki/authorities/local/root.crt`。在服务器运行 `openssl x509 -in ~/.local/share/utopia-lan/caddy/pki/authorities/local/root.crt -noout -fingerprint -sha256`，核对副本指纹后再导入客户端受信任根证书（仅调用 `http://192.168.1.3:18444/mcp` 的 MCP 客户端无需导入证书）。不要复制任何私钥。
+2. 打开 HTTPS 入口，直接进入 Dash 登录页，使用原有管理员账号登录。网关不再弹出额外的密码框；未登录不能读取工作台数据。后端令牌仅由代理注入，不交给浏览器。
+3. 用 `systemctl --user status utopia-lan.service --no-pager` 和 `journalctl --user -u utopia-lan.service -n 50 --no-pager` 检查服务。LAN 地址或网段变化时修改服务器私有的 `proxy.env` 并重启网关。停用入口用 `systemctl --user disable --now utopia-lan.service`，保留回环后端限制。
+
+配置模板安装到 `~/.config/utopia-lan/` 后使用。`backend.env` 由网关与 [Utopia 后端覆盖配置](deploy/lan/lan-backend.conf) 共享，包含部署专用令牌和会话密钥；`proxy.env` 只需要设置 IP 和 CIDR。私有配置和 Caddy 本地 CA 私钥不得进版本库，文件应仅部署用户可读。`UTOPIA_DASH_TRUST_PROXY_PROTO=1` 只用于回环后端且代理覆盖转发协议头的部署；它不会信任客户端 IP，也不会放宽登录检查。
+
 ## MCP 语义工具
 
-外部 Agent 可通过 stdio 启动只读 MCP 服务：
+本机可用 [systemd 覆盖配置](deploy/lan/ontology-hub-mcp.conf) 随已启用的 `utopia-lite.service` 启动 Ontology Hub 只读 MCP。将其安装到 `~/.config/systemd/user/utopia-lite.service.d/`，执行 `systemctl --user daemon-reload` 和 `systemctl --user restart utopia-lite.service`。无人登录也要开机启动时，部署用户需启用 linger。该实例共享 `run.sh` 为 Dash 和 API 选定的数据库与嵌入配置，入口为 `http://127.0.0.1:18062/mcp`，仅接受 `viewer` 令牌。不要再手动启动同一端口，也不要将 Dash HTTPS 地址用作 MCP 地址。要停用此实例，移除该覆盖配置并重新加载、重启服务。
+
+外部 Agent 可通过 stdio 启动 MCP 服务：
 
 ```bash
 cd utopia-lite
 .venv/bin/python mcp_server.py
 ```
 
+MCP SDK 2.x 支持新版协议和旧版客户端。也可在本机启动 Streamable HTTP（`/mcp`）或旧客户端兼容 SSE（`/sse`）：
+
+```bash
+.venv/bin/python mcp_server.py --transport streamable-http --port 18060
+.venv/bin/python mcp_server.py --transport sse --port 18061
+```
+
+HTTP 服务只绑定 `127.0.0.1`，使用 `/api/users/auth` 签发的 Bearer 会话令牌，令牌过期或撤销后请求会被拒绝。令牌有效期为 12 小时；请通过客户端的安全配置保存，不要写入仓库。stdio 由客户端作为子进程启动，查询权限取决于其操作系统用户；不要把启动权限授予不可信用户。stdio 写入还需通过进程环境提供 `UTOPIA_MCP_STDIO_TOKEN`，HTTP 写入使用当前 Bearer 令牌。
+
+多个 Agent 应分别使用独立用户和令牌，以便按用户隔离幂等键与审计；同一用户的同一键只能用于同一请求。`list_users` 和 `create_user` 需要 admin，创建 owner 需要 owner。创建用户的密码通过 MCP 工具参数传输：仅使用可信客户端和加密链路，并禁用客户端对参数的日志记录。服务不在操作摘要中保存明文密码或其直接摘要；密码改变后，旧建用户请求的重试会被拒绝。
+
+反向代理必须终止 HTTPS 并限制后端访问。默认仅允许本机 Host；代理保留外部 Host 时，显式使用 `--allowed-host` 配置精确允许值，并按需用 `--allowed-origin` 限制浏览器来源。配置后用 `openclaw mcp doctor <name> --probe` 检查。MCP 进程的 `UTOPIA_LITE_DB` 和嵌入模型环境变量必须与现有服务一致：不同嵌入配置可能触发向量索引重建。
+
 除文档检索、实体和图谱查询外，语义工具支持按需 grounding：
 
+- `query_entities(cursor, limit)`、`query_facts(cursor, limit, entity_id, as_of, believed_at)`：按 ID 分页查询实体和双时态事实，每页最多 100 条；`next_cursor` 为空时结束。大图谱优先使用分页工具，而不是一次读取全部实体或图谱。
 - `browse_semantics(query, kind, limit, task_id)`：搜索设计器术语/关系、运行时类型、表/列映射和运行时公理；`kind` 可选 `term`、`mapping`、`relation`、`constraint`、`all`，最多返回 6 项。可选 `task_id` 关联脱敏轨迹。
 - `resolve_semantics(mentions, context, as_of, believed_at, task_id)`：解析最多 5 个提及；结果区分 `resolved`、`ambiguous` 和 `not_found`，同分候选不会被自动猜选。成功结果附有限的关联映射/关系/约束、Evidence 状态和图谱事实样例。可选 `task_id` 关联脱敏轨迹。
 
 接受的本体版本会同步类型名称到运行时类型表，并在事实写入、冲突处置、推理和数据物化时校验其已声明关系的端点类型与基数；本体修订若会使已使用的类型或关系失效，评估阶段会阻止发布。关系名未被任何已发布本体定义时仍视为未建模扩展。SQLite 字段映射仍是显式独立模型；语义响应注明 `representation` 和 `source`，不暗示映射已自动创建。语义浏览仅读取 Utopia Lite 主库中的 schema/映射元数据，不打开挂载数据库文件；输入、扫描记录和返回条数均有上限。
 
-Agent 轨迹默认不自动创建。通过 `POST /api/agent-tasks` 显式开始任务后，将返回的 `id` 作为 `task_id` 传给语义工具；只记录工具名、状态、语义对象 ID、Evidence ID 和结果数，不记录提问原文或数据行。可选配置 `UTOPIA_TRAJECTORY_HMAC_KEY` 为输入生成 HMAC 指纹；不配置时不存任何输入指纹。任务可完成或删除，删除时其事件一并删除。
+Agent 轨迹默认不自动创建。通过 `POST /api/agent-tasks` 或 MCP `create_agent_task` 显式开始任务后，将返回的任务 ID 作为 `task_id` 传给语义工具；MCP 的 `list_agent_tasks`、`get_agent_task`、`complete_agent_task` 和 `delete_agent_task` 可查询、完成和删除任务。MCP 任务工具及记录轨迹需要 editor 或以上权限；任务是共享的，具有该权限的用户可查看和操作其他用户的任务。只记录工具名、状态、语义对象 ID、Evidence ID 和结果数，不记录提问原文或数据行。可选配置 `UTOPIA_TRAJECTORY_HMAC_KEY` 为输入生成 HMAC 指纹；不配置时不存任何输入指纹。删除任务时其事件一并删除，MCP 操作审计仍保留任务 ID 和操作状态。
+
+MCP 写入工具目前包括 `create_entity`、`create_fact`、`correct_fact`、`ingest_document`、`add_evidence`、`resolve_conflict`、`create_ontology_document`、`save_ontology_draft`、`create_ontology_candidate`、`evaluate_ontology_candidate`、`publish_ontology_candidate` 和 `activate_ontology_version`。发布和激活需要 admin 或 owner，其余需要 editor 或以上权限；写入必须提供调用者独立的 `idempotency_key`。相同请求重试返回原结果，不同请求复用同一键会报错。成功写入与操作摘要在同一事务提交；摘要保存调用用户、操作名、输入哈希和结果，不保存输入正文。文档导入接受 text、markdown、html、csv 和 json，内容上限为 256,000 字节。`detect_conflicts` 可预览冲突；`resolve_conflict` 在同一事务中进行本体校验，关闭旧事实时撤销依赖推导。
+
+**业务 API 完整接入：**现有 80 个 `/api/` 业务端点还各自注册了独立的 `api_*` MCP 工具，名称与 `app/api.py` 的函数名一致，例如 `api_reason_transitive`、`api_axiom_resolve`、`api_add_alias`、`api_merge`、`api_undo`、`api_local_markdown_sync`。参数由端点的类型定义生成，并通过进程内 ASGI 请求执行，复用 API 的 Bearer 校验、角色、开关和业务规则；不是允许任意 URL、HTTP 方法或 Python 调用的代理。JSON 请求模型放在 `body` 参数中，路径及查询参数保持原名。上传文件使用 `file={filename,content_base64,content_type}`。结果统一为 `{status_code,content_type,body,encoding}`；RDF 和聚合后的 SSE 返回文本，其他二进制响应返回 base64。端点覆盖和代表性的上传、流式响应、权限及业务流程有回归测试。
+
+`api_*` **保留原 API 的事务、并发和重试语义，不额外保证幂等或回滚**；需要这些保证时优先使用专用 MCP 写入工具。请求上限 12 MiB，响应上限 2 MiB，异步等待期限 60 秒；同步业务可能在取消后继续完成。超时或响应超限不代表写入失败，必须先查状态，不能盲目重试。所有业务工具需要有效会话，只有原本公开的 `api_auth` 和提供引导令牌的初始建用户流程例外（HTTP MCP 本身仍需认证）。`api_create_user` 和 `api_generate_ontology_suggestion` 的可选 `local_admin_token` 对应原 API 的 `x-utopia-local-token`；不得记录这个参数。远程模型建议仍要求原 API 的显式确认及配置，不会自动启用。
+
+挂载业务可通过 `list_mounted`、`mount_database`、`get_mounted_schema`、`query_mounted_sql`、`map_mounted_table`、`map_mounted_column`、`preview_mounted_materialization` 和 `materialize_mounted` 使用。写映射、物化和 SQL 查询需要 admin；物化必须提交预览返回的两个 SHA-256 并显式确认。`write_mounted_sql` 还要求设置 `UTOPIA_ENABLE_MOUNT_WRITES=1`，接受单条 INSERT、REPLACE、UPDATE、DELETE、CREATE、ALTER、DROP，以及 WITH 引导的 DML。不允许事务控制、ATTACH、用户 PRAGMA、临时对象、创建触发器、返回行的语句或直接修改 SQLite 内部计数/统计表。既有业务触发器仍可执行。挂载写入日志需要 Python 3.11+、SQLite 3.37+。
+
+挂载写入先在主库持久化意图，再把业务语句、去重账本、变更日志和写入集合一起提交到外部 SQLite，最后完成主库审计；因此中断后必须用**相同用户、参数和幂等键**重试。失败或中断的操作可能显示为 `pending`，不能用新键盲目重试。主库和外部库并非一个跨库原子事务；外部库会新增 `_utopia_mcp_write_ledger`、`_utopia_mcp_sql_journal`、`_utopia_mcp_sql_touches` 及相关索引。`_utopia_mcp_` 前缀保留给服务，禁止人工或其他程序更改、删除。日志包含变更前后的业务值，与原数据一样需要访问控制和备份保护；不会自动清理旧日志，需要监控磁盘用量。其他程序直接修改外部库、恢复不同时间的备份、替换数据库文件或破坏账本，可能使重试或恢复无法自动判断，必须先停写并人工核对。不要向不可信 Agent 开放挂载写入。
+
+原有挂载 SQL/NL 写入 API 同样经过变更日志和写入集合记录，所以也参与后续 MCP 回滚的冲突检查；它们不因此获得自动重试或专用 MCP 操作审计。所有入口均保护保留表，业务触发器也不得访问这些表。
+
+本体草稿可通过 `list_ontology_documents`、`get_ontology_document` 和 `ontology://document/{id}` 读取。专用 MCP 草稿写入要求每个本体元素有可核验的 `sourceEvidence`，更新需提供当前草稿版本。`publish_ontology_candidate` 会在**没有人工审批的情况下**重新评估并发布通过检查的 Candidate；它检查来源、结构、运行时兼容性及父版本，但不证明业务语义正确。仅将管理员令牌交给被授权自动发布的 Agent。`activate_ontology_version` 可在核对当前版本后重新激活已接受的历史版本，但不会回滚图谱数据。
+
+#### 有界维护和数据恢复
+
+管理员可按需调用 `create_database_snapshot(idempotency_key)` 生成主库在线一致性快照，调用 `create_mounted_snapshot(mount_name, idempotency_key)` 单独备份挂载的 SQLite，或调用 `check_database_integrity(idempotency_key)` 执行主库 SQLite `quick_check`；`get_maintenance_job(job_id)` 查看持久任务状态。快照保存在 `UTOPIA_DATA_ROOT/backups/`，文件权限为 `0600`，完成结果包含 `snapshot_id` 和 SHA-256。主库快照包含账号和令牌哈希等敏感数据，需按备份安全策略保护。主库快照**不包含**挂载的外部数据库、Markdown 文件、模型或配置；不同数据库的快照不是跨库一致快照。
+
+恢复必须由操作员在停止相关服务后执行；先恢复到不存在的新文件，核对结果，再调整服务的 `UTOPIA_LITE_DB`：
+
+```bash
+.venv/bin/python -m app.mcp_maintenance SNAPSHOT_ID /安全位置/restored.db \
+  --sha256 快照任务返回的SHA256 --confirm-new-file
+```
+
+此命令拒绝覆盖已有文件并核验来源摘要和 SQLite 完整性，也可用于挂载库快照。切换数据库会丢失快照之后的变更；主库恢复还会恢复快照时的账号与会话状态。需要协调恢复主库和外部库时，应先停止所有写入，分别备份和核对，再人工切换并检查未完成的跨库意图；不可直接覆盖运行中的文件。快照创建采用同步任务，进程中断时任务可能保留 `running`，需检查备份文件并使用新幂等键重新执行；不会自动重试。
+
+`list_write_operations` 可供管理员查看 MCP 写入摘要（含未完成的挂载写入）。管理员可用 `rollback_created_fact`、`rollback_fact_correction` 补偿事实，用 `rollback_created_entity`、`rollback_ingested_document` 删除未修改且无依赖的 MCP 新建实体或文档，或用 `rollback_mounted_mapping` 恢复没有后续更改和物化的映射。事实保留时态历史，实体和文档会删除但操作摘要保留；实体对应的类型注册不会自动删除。
+
+#### 挂载 SQL 操作级回滚
+
+`rollback_mounted_sql(original_actor_id, original_key, idempotency_key)` 使用原写入的用户 ID 和幂等键定位变更，要求 admin 和挂载写入开关。先用 `list_write_operations` 找到原操作。回滚与其外部去重记录在同一 SQLite 事务提交；外部提交后主库审计中断时，用同一回滚键重试即可完成审计，不会再次撤销。原写入键在回滚后重试仍返回历史执行结果，不会重新写入。
+
+- 普通表按 rowid 或 WITHOUT ROWID 主键记录前后值，同时用仅存在于当前连接的观察触发器记录写入集合，包括未改变值的 UPDATE。其他 Agent 对**未涉及行**的后续写入保留；重叠写入、改回原值的 ABA、当前值不匹配均拒绝回滚。
+- DDL 恢复受影响的表、索引、视图及触发器；没有可访问行标识的表使用整表冲突范围。其他表的后续数据写入保留，但任何后续 schema 变更均保守视为冲突。回滚不会覆盖整个数据库文件。
+- 触发器副作用也包含在前后像中；恢复时暂时移除业务触发器，在同一事务内恢复，避免副作用执行两次。FTS4/FTS5、RTree 的影子表在虚表事务刷新后捕获；虚表写入使用更保守的影子表冲突范围，不在影子表上安装观察触发器。
+- 恢复后必须通过 SQLite 完整性和外键检查，失败则整次回滚操作撤销，保留当前数据。AUTOINCREMENT 高水位不向下回退；SQLite 分配器和查询统计不是历史恢复对象。不会自动撤销之后的主库物化、文件变更或其他程序的业务决策。
+- 单值和单操作日志限 8 MiB，每次前/后像扫描限 256 MiB；中间数据落入私有临时 SQLite 文件。包含日志的数据库总页大小在提交前受 `UTOPIA_LOCAL_UPLOAD_MAX_BYTES` 限制，避免日志增长使数据库超过后续访问上限。SQL/回滚设有进度中断，捕获设有 30 秒预算；超限或无法捕获的语句明确失败，不提交无法恢复的业务变更。这是**受控单库 SQL**的回滚，不是允许任意 SQLite 扩展、外部副作用或无限资源的执行器。
+- 升级前没有日志的操作不能追溯回滚。要保证多 Agent 的 ABA 冲突检测，必须将该数据库文件写权限限制给服务账号，让所有写入经过上述接口。绕过服务直接改文件时只能校验当前值，无法证明中间未发生改写；不支持这种部署下的完整历史保证。
+
+#### CPU、内存和并发验证
+
+请求结束（包括流式响应结束）后会关闭 API 创建的 SQLite 连接；挂载验证和 schema 读取也确定性关闭只读连接，不再依赖 GC。实体消解复用每个向量的范数；普通 DML 预编译出可能写入的表，仅捕获这些表，并验证实际写入没有超出捕获范围。DDL 和含虚表的库采用保守捕获。向量初始化没有被不安全地缓存。
+
+运行隔离基准，不会读取或修改实际业务库：
+
+```bash
+UTOPIA_EMBED_BACKEND=hash .venv/bin/python -m tests.benchmark_mcp
+```
+
+基准分别在新进程和临时目录比较 API 连接生命周期、向量范数复用、全库/目标表捕获，并验证 1/4/8 个独立 Agent 的 20 次写入和 5 次冲突无关回滚。输出 wall、CPU、Python 分配峰值、文件描述符增长和 Linux 进程峰值 RSS；Python 分配峰值不包括 SQLite 原生缓存，RSS 包含解释器和依赖。开启 tracemalloc 会影响时间，数字只代表这个可复现负载，不是生产容量保证。确定性释放连接有 CPU 开销；SQLite 写入仍然串行，增加 Agent 数量不保证提高写吞吐。部署后应结合实际数据量、日志增长、磁盘和读写比例复测。
 
 ## API 速览
 

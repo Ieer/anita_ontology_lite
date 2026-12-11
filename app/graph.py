@@ -10,13 +10,14 @@ def list_entities(conn: sqlite3.Connection) -> list[sqlite3.Row]:
     return conn.execute("SELECT * FROM entities ORDER BY id").fetchall()
 
 
-def add_entity(conn: sqlite3.Connection, name: str, type_: str = "Thing") -> int:
+def add_entity(conn: sqlite3.Connection, name: str, type_: str = "Thing", *, commit: bool = True) -> int:
     from .ontology_documents import register_runtime_entity_type
 
     type_ = type_.strip()
     register_runtime_entity_type(conn, type_)
     cur = conn.execute("INSERT INTO entities(name, type) VALUES (?, ?)", (name, type_))
-    conn.commit()
+    if commit:
+        conn.commit()
     return cur.lastrowid
 
 
@@ -28,6 +29,8 @@ def add_fact(
     valid_from: str,
     valid_to: str | None = None,
     source: str | None = None,
+    *,
+    commit: bool = True,
 ) -> int:
     from .ontology_documents import validate_runtime_fact
 
@@ -37,7 +40,8 @@ def add_fact(
         "VALUES (?, ?, ?, ?, ?, ?)",
         (subject_id, predicate, object_id, valid_from, valid_to, source),
     )
-    conn.commit()
+    if commit:
+        conn.commit()
     return cur.lastrowid
 
 
@@ -46,6 +50,8 @@ def correct_fact(
     fact_id: int,
     new_object_id: int,
     note: str = "",
+    *,
+    commit: bool = True,
 ) -> int:
     """双时态纠错：关闭旧事实并链接新事实，而非覆盖。
 
@@ -87,7 +93,8 @@ def correct_fact(
         "UPDATE facts SET status = 'superseded', recorded_to = ?, superseded_by = ? WHERE id = ?",
         (now, new_id, fact_id),
     )
-    conn.commit()
+    if commit:
+        conn.commit()
     return new_id
 
 
@@ -102,6 +109,11 @@ def active_facts(
     - believed_at：系统认知时间线 —— 系统在该时刻是否已记录
     二者独立，正是双时态与普通「单时间戳」的区别。
     """
+    q, params = _active_facts_query(as_of, believed_at)
+    return conn.execute(q, params).fetchall()
+
+
+def _active_facts_query(as_of: str | None, believed_at: str | None) -> tuple[str, list[str]]:
     if believed_at:
         belief_time = _date_end(believed_at)
         q = (
@@ -115,7 +127,26 @@ def active_facts(
     if as_of:
         q += " AND valid_from <= ? AND (valid_to IS NULL OR valid_to > ?)"
         params += [as_of, as_of]
-    return conn.execute(q, params).fetchall()
+    return q, params
+
+
+def page_active_facts(
+    conn: sqlite3.Connection,
+    cursor: int,
+    limit: int,
+    as_of: str | None = None,
+    believed_at: str | None = None,
+    entity_id: int | None = None,
+) -> list[sqlite3.Row]:
+    query, params = _active_facts_query(as_of, believed_at)
+    query += " AND id > ?"
+    values: list[str | int] = [*params, cursor]
+    if entity_id is not None:
+        query += " AND (subject_id = ? OR object_id = ?)"
+        values.extend((entity_id, entity_id))
+    query += " ORDER BY id LIMIT ?"
+    values.append(limit)
+    return conn.execute(query, values).fetchall()
 
 
 def _date_end(value: str) -> str:

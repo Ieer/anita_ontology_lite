@@ -118,5 +118,19 @@ echo "==> 启动 Dash (:${DASH_PORT})"
 "$PY" dash_app.py &
 DASH_PID=$!
 
-trap 'kill $API_PID $DASH_PID 2>/dev/null || true' EXIT INT TERM
+service_pids=("$API_PID" "$DASH_PID")
+if [[ "${UTOPIA_ENABLE_ONTOLOGY_HUB_MCP:-0}" == 1 ]]; then
+    MCP_PORT="${UTOPIA_ONTOLOGY_HUB_MCP_PORT:-18062}"
+    echo "==> Starting read-only Ontology Hub MCP (127.0.0.1:${MCP_PORT})"
+    "$PY" mcp_server.py --transport streamable-http --port "$MCP_PORT" --ontology-hub-readonly &
+    service_pids+=("$!")
+fi
+
+trap 'kill "${service_pids[@]}" 2>/dev/null || true' EXIT
+trap 'exit 143' TERM
+trap 'exit 130' INT
+if [[ "${UTOPIA_ENABLE_ONTOLOGY_HUB_MCP:-0}" == 1 ]]; then
+    wait -n "${service_pids[@]}"
+    exit 1
+fi
 wait

@@ -16,10 +16,13 @@ import dash_cytoscape as cyto
 from dash import dcc, html
 from dash.dependencies import Input, Output, State
 from flask import abort, request
+from werkzeug.middleware.proxy_fix import ProxyFix
 
 from app import conflict, db, graph, ontology, ontosql, reason, search
 
 app = dash.Dash(__name__, suppress_callback_exceptions=True)
+if os.environ.get("UTOPIA_DASH_TRUST_PROXY_PROTO") == "1":
+    app.server.wsgi_app = ProxyFix(app.server.wsgi_app, x_for=0, x_proto=1)
 app.title = "Utopia Lite · 知识图谱"
 DEFAULT_AS_OF = date.today().isoformat()
 

@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="zh-CN" data-account-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>账号设置 · Utopia Lite</title>
+  <link rel="icon" href="/assets/icons/box-3d.svg" type="image/svg+xml">
+  <script src="/assets/theme-init.js"></script>
+  <link rel="stylesheet" href="/assets/auth.css">
+  <script src="/assets/auth-form.js" defer></script>
+</head>
+<body class="account-page">
+  <header class="account-header">
+    <div class="account-container account-toolbar">
+      {% if not must_change %}<a class="account-brand" href="/" aria-label="Utopia Lite 工作台">{% else %}<span class="account-brand">{% endif %}
+        <img src="/assets/icons/box-3d.svg" width="22" height="22" alt=""> Utopia Lite
+      {% if not must_change %}</a>{% else %}</span>{% endif %}
+      <div class="account-actions">
+        {% if not must_change %}<a href="/">返回工作台</a>{% endif %}
+        <button id="account-theme-toggle" class="account-theme-toggle" type="button" title="切换为深色主题" aria-label="切换为深色主题" disabled>
+          <img src="/assets/icons/moon.svg" width="17" height="17" alt="">
+        </button>
+        <form method="post" action="/logout">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <button type="submit">退出登录</button>
+        </form>
+      </div>
+    </div>
+  </header>
+  <main class="account-container account-main">
+    <h1>账号设置</h1>
+    {% if error %}<p class="account-notice account-error" role="alert">{{ error }}</p>{% endif %}
+    {% if must_change %}<p class="account-notice" role="status">首次登录请先修改初始密码，再进入工作台。</p>{% endif %}
+    <div class="account-grid{% if must_change %} account-first-login{% endif %}">
+      <section class="account-section" aria-labelledby="account-credentials-title">
+        <h2 id="account-credentials-title">登录凭据</h2>
+        <form class="account-credentials" method="post" action="/account">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <label for="username">用户名</label>
+          <input id="username" name="username" value="{{ username }}" maxlength="80" autocomplete="username" required spellcheck="false">
+          <label for="password">当前密码</label>
+          <div class="account-password">
+            <input id="password" name="current_password" type="password" autocomplete="current-password" required>
+            <button type="button" data-password-toggle="password" aria-label="显示密码" aria-pressed="false">显示</button>
+          </div>
+          <label for="new-password">新密码</label>
+          <div class="account-password">
+            <input id="new-password" name="new_password" type="password" autocomplete="new-password" minlength="12" placeholder="{{ '至少 12 个字符' if must_change else '仅改用户名时可留空' }}" {% if must_change %}required{% endif %}>
+            <button type="button" data-password-toggle="new-password" aria-label="显示新密码" aria-pressed="false">显示</button>
+          </div>
+          <label for="confirm-password">确认新密码</label>
+          <input id="confirm-password" name="confirm_password" type="password" autocomplete="new-password" minlength="12" {% if must_change %}required{% endif %}>
+          <button class="account-primary" type="submit" aria-describedby="account-session-note">保存并重新登录</button>
+          <small id="account-session-note">保存后，所有设备上的旧会话将失效。</small>
+        </form>
+      </section>
+      {% if not must_change %}
+      <section id="mcp-tokens" class="account-section" aria-labelledby="mcp-tokens-title">
+        <h2 id="mcp-tokens-title">MCP 只读令牌</h2>
+        {% if mcp_issued %}
+        <div class="account-notice">
+          <label for="mcp-token-value">新令牌（仅显示一次）</label>
+          <input id="mcp-token-value" type="text" readonly autocomplete="off" spellcheck="false" value="{{ mcp_issued.access_token }}">
+          <small><code>ONTOLOGY_HUB_TOKEN</code> · 到期 <time datetime="{{ mcp_issued.expires_at }}">{{ mcp_issued.expires_at }}</time></small>
+        </div>
+        {% endif %}
+        <form class="account-create" method="post" action="/account/mcp-tokens#mcp-tokens">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <label for="mcp-viewer-name">新 Agent 名称</label>
+          <input id="mcp-viewer-name" name="viewer_name" type="text" maxlength="80" autocomplete="off" required>
+          <button class="account-primary" type="submit" name="action" value="create">创建 Viewer 并生成令牌</button>
+        </form>
+        {% if mcp_viewers %}
+        <ul class="account-tokens" aria-label="Viewer 令牌列表">
+          {% for viewer in mcp_viewers %}
+          <li>
+            <div class="account-token-info">
+              <strong>{{ viewer.username }}</strong>
+              <small{% if viewer.status == 'active' %} class="account-active"{% endif %}>{{ {'none': '未签发', 'revoked': '已撤销', 'expired': '已过期', 'active': '有效'}[viewer.status] }}</small>
+              {% if viewer.issued_at %}<small>签发 <time datetime="{{ viewer.issued_at }}">{{ viewer.issued_at }}</time><br>到期 <time datetime="{{ viewer.expires_at }}">{{ viewer.expires_at }}</time></small>{% endif %}
+            </div>
+            <form class="account-actions" method="post" action="/account/mcp-tokens#mcp-tokens">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+              <input type="hidden" name="user_id" value="{{ viewer.id }}">
+              <button type="submit" name="action" value="issue">{{ '轮换令牌' if viewer.status == 'active' else '生成令牌' }}</button>
+              {% if viewer.status == 'active' %}
+              <button type="submit" name="action" value="renew">续期 12 小时</button>
+              <button class="account-danger" type="submit" name="action" value="revoke">撤销</button>
+              {% endif %}
+            </form>
+          </li>
+          {% endfor %}
+        </ul>
+        {% else %}<p class="account-empty">暂无 Viewer 授权。</p>{% endif %}
+      </section>
+      {% endif %}
+    </div>
+  </main>
+</body>
+</html>

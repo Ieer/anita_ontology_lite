@@ -61,15 +61,18 @@ def find_duplicates(conn: sqlite3.Connection, threshold: float = 0.8, low: float
                 seen.add(pair)
 
     # stage 2/3：嵌入相似度
-    vecs = [(e["id"], e["name"], embed(e["name"])) for e in entities]
+    vecs = []
+    for entity in entities:
+        vector = embed(entity["name"])
+        vecs.append((entity["id"], vector, math.sqrt(sum(v * v for v in vector))))
     for i in range(len(vecs)):
         for j in range(i + 1, len(vecs)):
-            id1, _, v1 = vecs[i]
-            id2, _, v2 = vecs[j]
+            id1, v1, norm1 = vecs[i]
+            id2, v2, norm2 = vecs[j]
             pair = (id1, id2)
             if pair in seen:
                 continue
-            s = _cos(v1, v2)
+            s = _cos(v1, v2, norm1, norm2)
             if s >= threshold:
                 result["embedding"].append({"ids": list(pair), "score": round(s, 4)})
             elif s >= low:
@@ -158,8 +161,8 @@ def undo_merge(conn: sqlite3.Connection, merge_record_id: int) -> dict:
     return {"undone": merge_record_id, "restored_entity": rec["merged_id"]}
 
 
-def _cos(a: list[float], b: list[float]) -> float:
+def _cos(a: list[float], b: list[float], norm_a: float | None = None, norm_b: float | None = None) -> float:
     dot = sum(x * y for x, y in zip(a, b))
-    na = math.sqrt(sum(x * x for x in a))
-    nb = math.sqrt(sum(y * y for y in b))
+    na = math.sqrt(sum(x * x for x in a)) if norm_a is None else norm_a
+    nb = math.sqrt(sum(y * y for y in b)) if norm_b is None else norm_b
     return dot / (na * nb) if na and nb else 0.0

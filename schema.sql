@@ -228,6 +228,13 @@ CREATE TABLE IF NOT EXISTS auth_sessions (
     revoked_at TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_auth_sessions_user ON auth_sessions(user_id);
+CREATE TABLE IF NOT EXISTS ontology_hub_tokens (
+    user_id    INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    token_hash TEXT NOT NULL UNIQUE,
+    issued_at  TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    revoked_at TEXT
+);
 CREATE TABLE IF NOT EXISTS auth_login_attempts (
     identity_hash TEXT PRIMARY KEY,
     window_start INTEGER NOT NULL,
@@ -334,6 +341,156 @@ CREATE TABLE IF NOT EXISTS agent_task_events (
 );
 CREATE INDEX IF NOT EXISTS idx_agent_task_events_task
     ON agent_task_events(task_id, created_at, id);
+
+CREATE TABLE IF NOT EXISTS mcp_write_operations (
+    actor_user_id INTEGER NOT NULL REFERENCES users(id),
+    idempotency_key TEXT NOT NULL,
+    operation TEXT NOT NULL,
+    input_sha256 TEXT NOT NULL,
+    result_json TEXT NOT NULL CHECK (json_valid(result_json)),
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    PRIMARY KEY (actor_user_id, idempotency_key)
+);
+
+CREATE TABLE IF NOT EXISTS mcp_fact_compensations (
+    actor_user_id INTEGER NOT NULL,
+    idempotency_key TEXT NOT NULL,
+    fact_id INTEGER NOT NULL UNIQUE REFERENCES facts(id),
+    original_sha256 TEXT NOT NULL,
+    reverted_at TEXT,
+    PRIMARY KEY (actor_user_id, idempotency_key),
+    FOREIGN KEY (actor_user_id, idempotency_key)
+        REFERENCES mcp_write_operations(actor_user_id, idempotency_key)
+);
+
+CREATE TABLE IF NOT EXISTS mcp_entity_compensations (
+    actor_user_id INTEGER NOT NULL,
+    idempotency_key TEXT NOT NULL,
+    entity_id INTEGER NOT NULL UNIQUE,
+    original_sha256 TEXT NOT NULL,
+    reverted_at TEXT,
+    PRIMARY KEY (actor_user_id, idempotency_key),
+    FOREIGN KEY (actor_user_id, idempotency_key)
+        REFERENCES mcp_write_operations(actor_user_id, idempotency_key)
+);
+
+CREATE TABLE IF NOT EXISTS mcp_document_compensations (
+    actor_user_id INTEGER NOT NULL,
+    idempotency_key TEXT NOT NULL,
+    document_id INTEGER NOT NULL UNIQUE,
+    original_sha256 TEXT NOT NULL,
+    chunks_sha256 TEXT NOT NULL,
+    reverted_at TEXT,
+    PRIMARY KEY (actor_user_id, idempotency_key),
+    FOREIGN KEY (actor_user_id, idempotency_key)
+        REFERENCES mcp_write_operations(actor_user_id, idempotency_key)
+);
+
+CREATE TABLE IF NOT EXISTS mcp_user_creation_fingerprints (
+    actor_user_id INTEGER NOT NULL,
+    idempotency_key TEXT NOT NULL,
+    credential_fingerprint TEXT NOT NULL,
+    PRIMARY KEY (actor_user_id, idempotency_key),
+    FOREIGN KEY (actor_user_id, idempotency_key)
+        REFERENCES mcp_write_operations(actor_user_id, idempotency_key)
+);
+
+CREATE TABLE IF NOT EXISTS mcp_mounted_write_intents (
+    actor_user_id INTEGER NOT NULL,
+    idempotency_key TEXT NOT NULL,
+    mount_name TEXT NOT NULL,
+    source_path TEXT NOT NULL,
+    source_device INTEGER NOT NULL,
+    source_inode INTEGER NOT NULL,
+    namespace TEXT NOT NULL,
+    PRIMARY KEY (actor_user_id, idempotency_key),
+    FOREIGN KEY (actor_user_id, idempotency_key)
+        REFERENCES mcp_write_operations(actor_user_id, idempotency_key)
+);
+
+CREATE TABLE IF NOT EXISTS mcp_mapping_compensations (
+    actor_user_id INTEGER NOT NULL,
+    idempotency_key TEXT NOT NULL,
+    mapping_kind TEXT NOT NULL CHECK(mapping_kind IN ('table', 'column')),
+    mount_name TEXT NOT NULL,
+    table_name TEXT NOT NULL,
+    column_name TEXT NOT NULL DEFAULT '',
+    before_json TEXT,
+    after_sha256 TEXT NOT NULL,
+    after_revision INTEGER NOT NULL,
+    last_batch_id INTEGER NOT NULL,
+    reverted_at TEXT,
+    PRIMARY KEY (actor_user_id, idempotency_key),
+    FOREIGN KEY (actor_user_id, idempotency_key)
+        REFERENCES mcp_write_operations(actor_user_id, idempotency_key)
+);
+
+CREATE TABLE IF NOT EXISTS mcp_mapping_revisions (
+    mapping_kind TEXT NOT NULL,
+    mount_name TEXT NOT NULL,
+    table_name TEXT NOT NULL,
+    column_name TEXT NOT NULL DEFAULT '',
+    revision INTEGER NOT NULL,
+    PRIMARY KEY (mapping_kind, mount_name, table_name, column_name)
+);
+CREATE TRIGGER IF NOT EXISTS mcp_table_mapping_insert AFTER INSERT ON table_mappings BEGIN
+    INSERT INTO mcp_mapping_revisions VALUES ('table', NEW.mount_name, NEW.table_name, '', 1)
+    ON CONFLICT(mapping_kind, mount_name, table_name, column_name) DO UPDATE SET revision=revision+1;
+END;
+CREATE TRIGGER IF NOT EXISTS mcp_table_mapping_update AFTER UPDATE ON table_mappings BEGIN
+    INSERT INTO mcp_mapping_revisions VALUES ('table', OLD.mount_name, OLD.table_name, '', 1)
+    ON CONFLICT(mapping_kind, mount_name, table_name, column_name) DO UPDATE SET revision=revision+1;
+    INSERT INTO mcp_mapping_revisions
+    SELECT 'table', NEW.mount_name, NEW.table_name, '', 1
+    WHERE NEW.mount_name != OLD.mount_name OR NEW.table_name != OLD.table_name
+    ON CONFLICT(mapping_kind, mount_name, table_name, column_name) DO UPDATE SET revision=revision+1;
+END;
+CREATE TRIGGER IF NOT EXISTS mcp_table_mapping_delete AFTER DELETE ON table_mappings BEGIN
+    INSERT INTO mcp_mapping_revisions VALUES ('table', OLD.mount_name, OLD.table_name, '', 1)
+    ON CONFLICT(mapping_kind, mount_name, table_name, column_name) DO UPDATE SET revision=revision+1;
+END;
+CREATE TRIGGER IF NOT EXISTS mcp_column_mapping_insert AFTER INSERT ON column_mappings BEGIN
+    INSERT INTO mcp_mapping_revisions VALUES ('column', NEW.mount_name, NEW.table_name, NEW.column_name, 1)
+    ON CONFLICT(mapping_kind, mount_name, table_name, column_name) DO UPDATE SET revision=revision+1;
+END;
+CREATE TRIGGER IF NOT EXISTS mcp_column_mapping_update AFTER UPDATE ON column_mappings BEGIN
+    INSERT INTO mcp_mapping_revisions VALUES ('column', OLD.mount_name, OLD.table_name, OLD.column_name, 1)
+    ON CONFLICT(mapping_kind, mount_name, table_name, column_name) DO UPDATE SET revision=revision+1;
+    INSERT INTO mcp_mapping_revisions
+    SELECT 'column', NEW.mount_name, NEW.table_name, NEW.column_name, 1
+    WHERE NEW.mount_name != OLD.mount_name OR NEW.table_name != OLD.table_name OR NEW.column_name != OLD.column_name
+    ON CONFLICT(mapping_kind, mount_name, table_name, column_name) DO UPDATE SET revision=revision+1;
+END;
+CREATE TRIGGER IF NOT EXISTS mcp_column_mapping_delete AFTER DELETE ON column_mappings BEGIN
+    INSERT INTO mcp_mapping_revisions VALUES ('column', OLD.mount_name, OLD.table_name, OLD.column_name, 1)
+    ON CONFLICT(mapping_kind, mount_name, table_name, column_name) DO UPDATE SET revision=revision+1;
+END;
+
+CREATE TABLE IF NOT EXISTS mcp_fact_corrections (
+    actor_user_id INTEGER NOT NULL,
+    idempotency_key TEXT NOT NULL,
+    original_fact_id INTEGER NOT NULL REFERENCES facts(id),
+    corrected_fact_id INTEGER NOT NULL UNIQUE REFERENCES facts(id),
+    original_sha256 TEXT NOT NULL,
+    corrected_sha256 TEXT NOT NULL,
+    reverted_at TEXT,
+    PRIMARY KEY (actor_user_id, idempotency_key),
+    FOREIGN KEY (actor_user_id, idempotency_key)
+        REFERENCES mcp_write_operations(actor_user_id, idempotency_key)
+);
+
+CREATE TABLE IF NOT EXISTS mcp_maintenance_jobs (
+    id TEXT PRIMARY KEY,
+    actor_user_id INTEGER NOT NULL REFERENCES users(id),
+    idempotency_key TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('running', 'succeeded', 'failed')),
+    result_json TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(result_json)),
+    error TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    completed_at TEXT,
+    UNIQUE(actor_user_id, idempotency_key)
+);
 
 -- 实体属性（字段级映射的属性模式落点；对应边属性 fact_attributes）
 CREATE TABLE IF NOT EXISTS entity_attributes (
